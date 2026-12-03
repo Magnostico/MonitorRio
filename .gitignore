@@ -1,0 +1,19 @@
+# Ambiente e segredos
+.env
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Cache local gerado em runtime
+data_cache/
+
+# IDE / SO
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
