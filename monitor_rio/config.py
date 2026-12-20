@@ -82,11 +82,8 @@ class Settings:
         return {
             "refresh_interval_seconds": self.refresh_interval_seconds,
             "has_tomtom_key": bool(self.tomtom_api_key),
-            "tomtom_key_masked": (
-                f"{self.tomtom_api_key[:4]}…{self.tomtom_api_key[-4:]}"
-                if len(self.tomtom_api_key) >= 10
-                else ("Configurada" if self.tomtom_api_key else "")
-            ),
+            # Nunca expor trechos da chave; o campo fica so por compatibilidade
+            "tomtom_key_masked": "Configurada" if self.tomtom_api_key else "",
         }
 
 

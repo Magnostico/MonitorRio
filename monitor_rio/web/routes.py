@@ -288,7 +288,14 @@ def create_app() -> FastAPI:
         return settings.public_dict()
 
     @app.post("/api/config")
-    def api_update_config(req: ConfigUpdateRequest) -> dict[str, Any]:
+    def api_update_config(req: ConfigUpdateRequest, request: Request) -> dict[str, Any]:
+        # Protecao CSRF leve: navegador de outro site nao pode trocar a chave.
+        # Requisicoes locais sem Origin/Referer (scripts, testes) seguem como antes.
+        origem = request.headers.get("origin") or request.headers.get("referer")
+        if origem:
+            from urllib.parse import urlparse
+            if urlparse(origem).netloc != request.headers.get("host", ""):
+                raise HTTPException(status_code=403, detail="origem nao permitida")
         key_changed = False
         if req.refresh_interval_seconds is not None:
             settings.refresh_interval_seconds = req.refresh_interval_seconds

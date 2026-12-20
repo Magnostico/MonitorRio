@@ -26,6 +26,7 @@ from IPython.display import HTML, JSON, display
 # === CONFIGURAÇÕES ===
 intervalo_segundos = 45  #@param {type:"slider", min:20, max:120, step:5}
 chave_tomtom = "SUA_CHAVE_TOMTOM_AQUI"  #@param {type:"string"}
+# ATENCAO: nao compartilhe o notebook nem a saida com a chave preenchida; ela vai embutida no HTML gerado.
 
 HEADERS = {"User-Agent": "PainelTransitoRioColab/9.1 (Monitor Urbano)"}
 FUSO_BR = timezone(timedelta(hours=-3))

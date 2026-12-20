@@ -458,7 +458,7 @@ export class UIController {
       sliderVal.textContent = `${slider.value}s`;
       tomtomInput.value = "";
       tomtomHint.textContent = cfg.has_tomtom_key
-        ? `Chave atual configurada: ${cfg.tomtom_key_masked}`
+        ? "Chave TomTom configurada."
         : "Nenhuma chave TomTom configurada (busca usará Nominatim e rotas usarão OSRM).";
       modal.classList.add("open");
     });
