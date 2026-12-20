@@ -1,38 +1,95 @@
 /**
- * Gerenciador do mapa Leaflet, camadas de trânsito, 7.300+ câmeras COR,
- * pluviômetros Alerta Rio, radar de nuvens, rotas e inspeção de vias.
+ * Gerenciador do mapa Leaflet v9.2:
+ * - Renderização HD Retina 2x (512x512 em tileSize 256)
+ * - Google HD, Modo Noturno HD + Fluxo TomTom HD, Satélite HD, TomTom Dia HD e Carto HD
+ * - Zoom suave (zoomSnap 0.25), Canvas vetorial, pré-carregamento (keepBuffer 4)
+ * - Seletor rápido de estilo + Radar de chuvas animado + Rotas + Inspeção de via
  */
 
-import { api, esc, showToast } from "./api.js";
+import { api, esc } from "./api.js?v=9.2.1";
+
+const MAP_STYLE_STORAGE_KEY = "monitor_rio_map_style_v1";
 
 export class RioMapController {
   constructor(containerId, callbacks = {}) {
     this.callbacks = callbacks;
-    this.cameraMarkersById = new Map();
     this.incidentMarkers = [];
-    this.radarUrlAtual = null;
-    this.camerasVisiveis = true;
     this.alertaRioVisivel = false;
-    this.pickMode = null; // null | "origin" | "dest"
-    this.favoriteIds = new Set();
+    this.pickMode = null;
 
-    // Camadas Base
-    this.googleTransito = L.tileLayer(
-      "https://mt1.google.com/vt/lyrs=m,traffic&hl=pt-BR&x={x}&y={y}&z={z}",
-      { attribution: "Google Trânsito (PT-BR)", maxZoom: 20 }
+    // Estado da animação do Radar de Chuva
+    this.radarFrames = [];
+    this.radarTileLayers = [];
+    this.radarIndex = 0;
+    this.radarPlaying = false;
+    this.radarTimerId = null;
+    this.radarLastKey = "";
+
+    // =========================================================================
+    // Camadas Base HD Retina 2x (512x512 renderizados em 256px CSS = ultra-nítido)
+    // =========================================================================
+    const hdOpts = {
+      tileSize: 256,
+      maxZoom: 20,
+      keepBuffer: 4,
+      updateWhenIdle: false,
+      crossOrigin: true,
+    };
+
+    this.googleTransitoHD = L.tileLayer(
+      "https://{s}.google.com/vt/lyrs=m,traffic&hl=pt-BR&scale=2&x={x}&y={y}&z={z}",
+      { ...hdOpts, subdomains: ["mt0", "mt1", "mt2", "mt3"], attribution: "Google Trânsito HD (PT-BR)" }
     );
-    this.sateliteTransito = L.tileLayer(
-      "https://mt1.google.com/vt/lyrs=y,traffic&hl=pt-BR&x={x}&y={y}&z={z}",
-      { attribution: "Google Satélite + Trânsito", maxZoom: 20 }
+
+    this.sateliteTransitoHD = L.tileLayer(
+      "https://{s}.google.com/vt/lyrs=y,traffic&hl=pt-BR&scale=2&x={x}&y={y}&z={z}",
+      { ...hdOpts, subdomains: ["mt0", "mt1", "mt2", "mt3"], attribution: "Google Satélite + Trânsito HD" }
     );
-    this.ruasEsri = L.tileLayer(
-      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
-      { attribution: "Esri", maxZoom: 19 }
+
+    // TomTom Noite HD (512px) + Fluxo de Trânsito HD via proxy local seguro
+    this.tomtomNoiteHD = L.layerGroup([
+      L.tileLayer("/api/tiles/tomtom/night/{z}/{x}/{y}.png", {
+        ...hdOpts,
+        maxZoom: 19,
+        attribution: "TomTom Night HD",
+      }),
+      L.tileLayer("/api/tiles/tomtom/flow_night/{z}/{x}/{y}.png", {
+        ...hdOpts,
+        maxZoom: 19,
+        opacity: 0.92,
+      }),
+    ]);
+
+    // TomTom Dia HD (512px) + Fluxo de Trânsito HD via proxy local seguro
+    this.tomtomDiaHD = L.layerGroup([
+      L.tileLayer("/api/tiles/tomtom/main/{z}/{x}/{y}.png", {
+        ...hdOpts,
+        maxZoom: 19,
+        attribution: "TomTom Map HD",
+      }),
+      L.tileLayer("/api/tiles/tomtom/flow_day/{z}/{x}/{y}.png", {
+        ...hdOpts,
+        maxZoom: 19,
+        opacity: 0.88,
+      }),
+    ]);
+
+    // Carto Voyager Retina 2x (limpo, sem trânsito)
+    this.cartoLimpoHD = L.tileLayer(
+      "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png",
+      { ...hdOpts, maxZoom: 19, attribution: "Carto Voyager HD" }
     );
-    this.mapaEscuro = L.tileLayer(
-      "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",
-      { attribution: "CartoDB Dark", maxZoom: 19 }
-    );
+
+    this.baseStyles = {
+      google_hd: this.googleTransitoHD,
+      night_hd: this.tomtomNoiteHD,
+      sat_hd: this.sateliteTransitoHD,
+      tomtom_hd: this.tomtomDiaHD,
+      carto_hd: this.cartoLimpoHD,
+    };
+
+    const savedStyle = this._loadSavedStyle();
+    this.activeStyleKey = this.baseStyles[savedStyle] ? savedStyle : "google_hd";
 
     // Camadas Sobrepostas
     this.layerIncidentes = L.layerGroup();
@@ -44,32 +101,19 @@ export class RioMapController {
     this.layerBusca = L.layerGroup();
     this.layerRota = L.layerGroup();
 
-    // Cluster de alta performance para 7.300+ câmeras do COR
-    this.layerCameras = L.markerClusterGroup({
-      maxClusterRadius: 55,
-      disableClusteringAtZoom: 16,
-      spiderfyOnMaxZoom: true,
-      showCoverageOnHover: false,
-      chunkedLoading: true,
-      chunkInterval: 100,
-      chunkDelay: 25,
-      iconCreateFunction: (cluster) => {
-        const count = cluster.getChildCount();
-        const size = count >= 200 ? 40 : count >= 50 ? 35 : count >= 15 ? 31 : 27;
-        return L.divIcon({
-          html: `<div class="cam-cluster" style="width:${size}px;height:${size}px;">${count}</div>`,
-          className: "",
-          iconSize: [size, size],
-        });
-      },
-    });
-
     this.map = L.map(containerId, {
       center: [-22.908, -43.240],
       zoom: 12,
+      zoomSnap: 0.25,
+      zoomDelta: 0.5,
+      wheelPxPerZoomLevel: 100,
+      preferCanvas: true,
+      fadeAnimation: true,
+      zoomAnimation: true,
+      markerZoomAnimation: true,
       zoomControl: true,
       layers: [
-        this.googleTransito,
+        this.baseStyles[this.activeStyleKey],
         this.layerIncidentes,
         this.layerClima,
         this.layerRadar,
@@ -82,14 +126,14 @@ export class RioMapController {
 
     L.control.layers(
       {
-        "🚦 Google Ruas + Trânsito ao Vivo": this.googleTransito,
-        "🛰️ Satélite + Trânsito ao Vivo": this.sateliteTransito,
-        "🗺️ Ruas Limpas (Esri)": this.ruasEsri,
-        "🌙 Modo Escuro (Carto)": this.mapaEscuro,
+        "🚦 Google Trânsito HD (Retina 2×)": this.googleTransitoHD,
+        "🌙 Centro de Operações (Noite HD + Trânsito)": this.tomtomNoiteHD,
+        "🛰️ Satélite + Trânsito HD (Retina 2×)": this.sateliteTransitoHD,
+        "🗺️ TomTom Dia HD + Trânsito": this.tomtomDiaHD,
+        "✨ Ruas Limpas HD (Carto @2x)": this.cartoLimpoHD,
       },
       {
         "🚧 Obras, Acidentes e Bloqueios (TomTom)": this.layerIncidentes,
-        "🎥 Câmeras do COR (7.300+ Agrupadas)": this.layerCameras,
         "⛅ Clima por Bairro": this.layerClima,
         "🌧️ Pluviômetros Alerta Rio (Oficial)": this.layerAlertaRio,
         "📡 Radar de Nuvens de Chuva": this.layerRadar,
@@ -100,14 +144,66 @@ export class RioMapController {
     ).addTo(this.map);
 
     this._bindEvents();
+    this._bindRadarPlayer();
+    this._bindStyleSwitcher();
+  }
+
+  _loadSavedStyle() {
+    try {
+      return localStorage.getItem(MAP_STYLE_STORAGE_KEY) || "google_hd";
+    } catch {
+      return "google_hd";
+    }
+  }
+
+  _saveStyle(styleKey) {
+    try {
+      localStorage.setItem(MAP_STYLE_STORAGE_KEY, styleKey);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  setBaseStyle(styleKey) {
+    const nextLayer = this.baseStyles[styleKey];
+    if (!nextLayer) return;
+    Object.values(this.baseStyles).forEach((layer) => {
+      if (this.map.hasLayer(layer)) this.map.removeLayer(layer);
+    });
+    nextLayer.addTo(this.map);
+    this.activeStyleKey = styleKey;
+    this._saveStyle(styleKey);
+    this._syncStyleButtons();
+  }
+
+  _syncStyleButtons() {
+    document.querySelectorAll("[data-map-style]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mapStyle === this.activeStyleKey);
+    });
+  }
+
+  _bindStyleSwitcher() {
+    this._syncStyleButtons();
+    document.querySelectorAll("[data-map-style]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.setBaseStyle(btn.dataset.mapStyle);
+      });
+    });
   }
 
   _bindEvents() {
-    this.map.on("overlayadd", (e) => {
-      if (e.layer === this.layerCameras) {
-        this.camerasVisiveis = true;
-        this.callbacks.onCamerasVisibilityChange?.(true);
+    this.map.on("baselayerchange", (e) => {
+      for (const [key, layer] of Object.entries(this.baseStyles)) {
+        if (layer === e.layer) {
+          this.activeStyleKey = key;
+          this._saveStyle(key);
+          this._syncStyleButtons();
+          break;
+        }
       }
+    });
+
+    this.map.on("overlayadd", (e) => {
       if (e.layer === this.layerAlertaRio) {
         this.alertaRioVisivel = true;
         this.callbacks.onRainVisibilityChange?.(true);
@@ -115,10 +211,6 @@ export class RioMapController {
     });
 
     this.map.on("overlayremove", (e) => {
-      if (e.layer === this.layerCameras) {
-        this.camerasVisiveis = false;
-        this.callbacks.onCamerasVisibilityChange?.(false);
-      }
       if (e.layer === this.layerAlertaRio) {
         this.alertaRioVisivel = false;
         this.callbacks.onRainVisibilityChange?.(false);
@@ -128,14 +220,10 @@ export class RioMapController {
     this.map.on("click", (e) => this._handleMapClick(e));
   }
 
-  setCamerasVisible(visible) {
-    this.camerasVisiveis = Boolean(visible);
-    if (this.camerasVisiveis) {
-      if (!this.map.hasLayer(this.layerCameras)) this.map.addLayer(this.layerCameras);
-    } else if (this.map.hasLayer(this.layerCameras)) {
-      this.map.removeLayer(this.layerCameras);
-    }
-    this.callbacks.onCamerasVisibilityChange?.(this.camerasVisiveis);
+  _bindRadarPlayer() {
+    document.getElementById("btn-radar-play")?.addEventListener("click", () => {
+      this.toggleRadarAnimation();
+    });
   }
 
   setAlertaRioVisible(visible) {
@@ -150,8 +238,7 @@ export class RioMapController {
 
   setPickMode(mode) {
     this.pickMode = mode;
-    const mapEl = this.map.getContainer();
-    mapEl.style.cursor = mode ? "crosshair" : "";
+    this.map.getContainer().style.cursor = mode ? "crosshair" : "";
   }
 
   invalidateSize() {
@@ -160,30 +247,35 @@ export class RioMapController {
 
   getCenterAndZoom() {
     const c = this.map.getCenter();
-    return { lat: c.lat, lon: c.lng, zoom: this.map.getZoom() };
+    return { lat: c.lat, lon: c.lng, zoom: Math.round(this.map.getZoom()) };
   }
 
-  flyToLocation(nome, lat, lon, zoom = 14) {
+  flyToLocation(nome, lat, lon, zoom = 16, detalhe = "") {
     this.layerBusca.clearLayers();
-    this.map.setView([lat, lon], zoom, { animate: true });
-    const marker = L.circleMarker([lat, lon], {
-      radius: 9,
-      color: "#ffffff",
-      weight: 2.5,
-      fillColor: "#2563eb",
-      fillOpacity: 0.92,
-    })
+    this.map.flyTo([lat, lon], zoom, { animate: true, duration: 0.75 });
+    const svUrl = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${lat.toFixed(6)},${lon.toFixed(6)}`;
+
+    const targetIcon = L.divIcon({
+      className: "",
+      html: `<div class="search-pin-wrap"><div class="search-pin-pulse"></div><div class="search-pin-dot"></div></div>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
+    });
+
+    const marker = L.marker([lat, lon], { icon: targetIcon, zIndexOffset: 600 })
       .bindPopup(
         `<div class="card-via">
           <div class="card-via-head" style="border-bottom-color:#2563eb;">📍 ${esc(nome)}</div>
-          <div style="font-size:12px; color:#475569;">Lat ${lat.toFixed(5)} • Lon ${lon.toFixed(5)}</div>
+          ${detalhe ? `<div style="font-size:12px; color:#334155; margin-bottom:4px;">${esc(detalhe)}</div>` : ""}
+          <div style="font-size:11px; color:#64748b;">Lat ${lat.toFixed(5)} • Lon ${lon.toFixed(5)}</div>
           <div class="card-btn-row">
             <button class="card-via-btn alt" data-pick-orig="1">🟢 Origem</button>
             <button class="card-via-btn alt" data-pick-dest="1">🔴 Destino</button>
           </div>
-          <a class="card-via-btn" href="https://www.waze.com/ul?ll=${lat.toFixed(6)},${lon.toFixed(6)}&navigate=yes" target="_blank" rel="noopener">
-            🚗 Navegar até aqui no Waze
-          </a>
+          <div class="card-btn-row">
+            <a class="card-via-btn alt" href="${svUrl}" target="_blank" rel="noopener">🧭 Street View</a>
+            <a class="card-via-btn" style="margin-top:0;" href="https://www.waze.com/ul?ll=${lat.toFixed(6)},${lon.toFixed(6)}&navigate=yes" target="_blank" rel="noopener">🚗 Waze ↗</a>
+          </div>
         </div>`
       )
       .addTo(this.layerBusca);
@@ -192,132 +284,16 @@ export class RioMapController {
       const popupEl = marker.getPopup()?.getElement();
       if (!popupEl) return;
       popupEl.querySelector("[data-pick-orig]")?.addEventListener("click", () => {
-        this.callbacks.onSetRoutePoint?.("origin", { nome, lat, lon });
+        this.callbacks.onSetRoutePoint?.("origin", { nome, lat, lon, detalhe });
         this.map.closePopup();
       });
       popupEl.querySelector("[data-pick-dest]")?.addEventListener("click", () => {
-        this.callbacks.onSetRoutePoint?.("dest", { nome, lat, lon });
+        this.callbacks.onSetRoutePoint?.("dest", { nome, lat, lon, detalhe });
         this.map.closePopup();
       });
     });
 
     marker.openPopup();
-  }
-
-  _buildCameraIcon(cam) {
-    const isFav = this.favoriteIds.has(cam.id);
-    const cls = isFav ? "cam-pin fav" : cam.status === "online" ? "cam-pin online" : "cam-pin";
-    return L.divIcon({
-      className: "",
-      html: `<div class="${cls}">${isFav ? "⭐" : "🎥"}</div>`,
-      iconSize: [23, 23],
-      iconAnchor: [11, 11],
-    });
-  }
-
-  _buildCameraPopupHtml(cam) {
-    const isFav = this.favoriteIds.has(cam.id);
-    const statusLabel =
-      cam.status === "online"
-        ? `<span style="color:#15803d; font-weight:700;">● Verificada online</span>`
-        : cam.status === "offline"
-          ? `<span style="color:#64748b;">● Última checagem offline (tente abrir)</span>`
-          : `<span style="color:#0369a1;">● Base oficial Prefeitura/COR</span>`;
-
-    return `
-      <div class="card-via">
-        <div class="card-via-head" style="border-bottom-color:#16a34a;">🎥 Câmera COR #${esc(cam.id)}</div>
-        <div><b>${esc(cam.nome)}</b></div>
-        <div style="font-size:11.5px; margin-top:3px;">${statusLabel}</div>
-        <div style="font-size:11px; color:#64748b; margin-top:2px;">Lat: ${cam.lat.toFixed(5)} • Lon: ${cam.lon.toFixed(5)}</div>
-        <a class="card-cam-btn" href="${esc(cam.url)}" target="_blank" rel="noopener">▶ Abrir vídeo ao vivo (COR Direto)</a>
-        <div class="card-btn-row">
-          <button class="card-via-btn alt" data-cam-fav="${esc(cam.id)}">${isFav ? "★ Remover Favorita" : "☆ Favoritar"}</button>
-          <button class="card-via-btn alt" data-cam-waze="1">⚠️ Ver no Waze</button>
-        </div>
-      </div>
-    `;
-  }
-
-  renderCameras(cameras, favoriteIds = new Set()) {
-    this.favoriteIds = new Set(favoriteIds);
-    this.layerCameras.clearLayers();
-    this.cameraMarkersById.clear();
-
-    const iconDefault = L.divIcon({
-      className: "",
-      html: `<div class="cam-pin">🎥</div>`,
-      iconSize: [23, 23],
-      iconAnchor: [11, 11],
-    });
-    const iconOnline = L.divIcon({
-      className: "",
-      html: `<div class="cam-pin online">🎥</div>`,
-      iconSize: [23, 23],
-      iconAnchor: [11, 11],
-    });
-    const iconFav = L.divIcon({
-      className: "",
-      html: `<div class="cam-pin fav">⭐</div>`,
-      iconSize: [23, 23],
-      iconAnchor: [11, 11],
-    });
-
-    const markers = [];
-    for (const c of cameras) {
-      const icon = this.favoriteIds.has(c.id)
-        ? iconFav
-        : c.status === "online"
-          ? iconOnline
-          : iconDefault;
-
-      const m = L.marker([c.lat, c.lon], { icon })
-        .bindTooltip(`🎥 ${c.nome} (#${c.id})`)
-        .bindPopup(() => this._buildCameraPopupHtml(c), { maxWidth: 320 });
-
-      m._camData = c;
-      m.on("popupopen", () => {
-        const popupEl = m.getPopup()?.getElement();
-        if (!popupEl) return;
-        popupEl.querySelector("[data-cam-fav]")?.addEventListener("click", () => {
-          this.callbacks.onToggleFavoriteCamera?.(c.id);
-          m.setIcon(this._buildCameraIcon(c));
-          m.setPopupContent(this._buildCameraPopupHtml(c));
-        });
-        popupEl.querySelector("[data-cam-waze]")?.addEventListener("click", () => {
-          this.map.closePopup();
-          this.callbacks.onOpenWazeAt?.(c.lat, c.lon, 16);
-        });
-      });
-
-      this.cameraMarkersById.set(c.id, m);
-      markers.push(m);
-    }
-
-    this.layerCameras.addLayers(markers);
-  }
-
-  refreshCameraMarkerStyle(camId, favoriteIds) {
-    this.favoriteIds = new Set(favoriteIds);
-    const m = this.cameraMarkersById.get(camId);
-    if (m && m._camData) {
-      m.setIcon(this._buildCameraIcon(m._camData));
-    }
-  }
-
-  focusCamera(camId) {
-    if (!this.camerasVisiveis) {
-      this.setCamerasVisible(true);
-    }
-    const marker = this.cameraMarkersById.get(camId);
-    if (!marker) {
-      showToast("Câmera não encontrada no mapa.", "warning");
-      return;
-    }
-    this.layerCameras.zoomToShowLayer(marker, () => {
-      this.map.setView(marker.getLatLng(), Math.max(this.map.getZoom(), 16), { animate: true });
-      marker.openPopup();
-    });
   }
 
   renderClima(pontos) {
@@ -332,13 +308,15 @@ export class RioMapController {
         html: `<div class="clima-pill ${chove ? "clima-chuva" : ""}">${texto}</div>`,
         iconSize: [0, 0],
       });
+      const probTxt = c.prob_chuva_3h > 0 ? `<br>Chance de chuva (3h): <b>${c.prob_chuva_3h}%</b>` : "";
       L.marker([c.lat, c.lon], { icon: icone })
         .bindPopup(
           `<div class="card-via">
             <div class="card-via-head" style="border-bottom-color:#0284c7;">${c.emoji} ${esc(c.bairro)}</div>
             <div>Tempo: <b>${esc(c.condicao)}</b></div>
-            <div>Temperatura: <b>${c.temp}°C</b> • Umidade: <b>${c.umidade}%</b></div>
-            <div>Chuva agora: <b>${c.chuva} mm</b> • Vento: <b>${c.vento} km/h</b></div>
+            <div>Temperatura: <b>${c.temp}°C</b> (sensação ${c.sensacao ?? c.temp}°C)</div>
+            <div>Umidade: <b>${c.umidade}%</b> • Vento: <b>${c.vento} km/h</b></div>
+            <div>Chuva agora: <b>${c.chuva} mm</b>${probTxt}</div>
           </div>`
         )
         .addTo(this.layerClima);
@@ -369,15 +347,80 @@ export class RioMapController {
   }
 
   renderRadar(radar) {
-    if (radar && radar.url && radar.url !== this.radarUrlAtual) {
-      this.radarUrlAtual = radar.url;
-      this.layerRadar.clearLayers();
-      L.tileLayer(radar.url, {
-        opacity: 0.45,
+    const playerEl = document.getElementById("radar-player");
+    if (!radar || !radar.url) {
+      playerEl?.classList.remove("visible");
+      return;
+    }
+
+    const frames = radar.frames?.length
+      ? radar.frames
+      : [{ url: radar.url, hora: radar.hora, tipo: "passado" }];
+    const key = frames.map((f) => f.url).join("|");
+    if (key === this.radarLastKey) return;
+
+    this.stopRadarAnimation();
+    this.radarLastKey = key;
+    this.radarFrames = frames;
+    this.layerRadar.clearLayers();
+    this.radarTileLayers = frames.map((f) =>
+      L.tileLayer(f.url, {
+        opacity: 0,
         maxNativeZoom: 7,
-        maxZoom: 19,
+        maxZoom: 20,
         zIndex: 300,
-      }).addTo(this.layerRadar);
+      }).addTo(this.layerRadar)
+    );
+
+    this._showRadarFrame(frames.length - 1);
+    playerEl?.classList.toggle("visible", frames.length > 1);
+  }
+
+  _showRadarFrame(index) {
+    if (!this.radarTileLayers.length) return;
+    this.radarIndex = ((index % this.radarTileLayers.length) + this.radarTileLayers.length) % this.radarTileLayers.length;
+    this.radarTileLayers.forEach((layer, idx) => {
+      layer.setOpacity(idx === this.radarIndex ? 0.48 : 0);
+    });
+    const frame = this.radarFrames[this.radarIndex];
+    const timeEl = document.getElementById("radar-time-label");
+    const fillEl = document.getElementById("radar-progress-fill");
+    if (timeEl && frame) {
+      timeEl.textContent = frame.tipo === "previsao" ? `${frame.hora} (prev)` : frame.hora;
+    }
+    if (fillEl) {
+      const pct = this.radarTileLayers.length > 1
+        ? ((this.radarIndex + 1) / this.radarTileLayers.length) * 100
+        : 100;
+      fillEl.style.width = `${pct}%`;
+    }
+  }
+
+  toggleRadarAnimation() {
+    if (this.radarPlaying) {
+      this.stopRadarAnimation();
+    } else {
+      if (this.radarTileLayers.length < 2) return;
+      this.radarPlaying = true;
+      const btn = document.getElementById("btn-radar-play");
+      if (btn) btn.textContent = "⏸️ Radar";
+      this._showRadarFrame(0);
+      this.radarTimerId = setInterval(() => {
+        this._showRadarFrame(this.radarIndex + 1);
+      }, 750);
+    }
+  }
+
+  stopRadarAnimation() {
+    this.radarPlaying = false;
+    if (this.radarTimerId) {
+      clearInterval(this.radarTimerId);
+      this.radarTimerId = null;
+    }
+    const btn = document.getElementById("btn-radar-play");
+    if (btn) btn.textContent = "▶️ Radar";
+    if (this.radarTileLayers.length) {
+      this._showRadarFrame(this.radarTileLayers.length - 1);
     }
   }
 
@@ -444,8 +487,6 @@ export class RioMapController {
     if (!routePayload?.rotas?.length) return;
 
     const rotas = routePayload.rotas;
-
-    // 1. Desenha rotas alternativas primeiro (mais discretas e clicáveis)
     rotas.forEach((rt, idx) => {
       if (idx === selectedIndex || !rt.coords?.length) return;
       const altLine = L.polyline(rt.coords, {
@@ -462,34 +503,19 @@ export class RioMapController {
       });
     });
 
-    // 2. Desenha a rota selecionada com contorno + linha principal + trechos de trânsito
     const ativa = rotas[selectedIndex] || rotas[0];
     if (ativa?.coords?.length) {
-      L.polyline(ativa.coords, {
-        color: "#0f172a",
-        weight: 10,
-        opacity: 0.65,
-      }).addTo(this.layerRota);
-
-      L.polyline(ativa.coords, {
-        color: "#06b6d4",
-        weight: 6,
-        opacity: 0.95,
-      }).addTo(this.layerRota);
+      L.polyline(ativa.coords, { color: "#0b1222", weight: 10, opacity: 0.68 }).addTo(this.layerRota);
+      L.polyline(ativa.coords, { color: "#06b6d4", weight: 6, opacity: 0.96 }).addTo(this.layerRota);
 
       for (const seg of ativa.trechos_transito || []) {
         if (seg.coords?.length >= 2) {
-          L.polyline(seg.coords, {
-            color: seg.cor,
-            weight: 7,
-            opacity: 0.95,
-          })
+          L.polyline(seg.coords, { color: seg.cor, weight: 7, opacity: 0.96 })
             .bindTooltip(`Trânsito lento neste trecho (+${seg.atraso_min} min)`)
             .addTo(this.layerRota);
         }
       }
 
-      // Marcadores A (Origem) e B (Destino)
       const o = routePayload.origem;
       const d = routePayload.destino;
       const iconA = L.divIcon({
@@ -505,15 +531,10 @@ export class RioMapController {
         iconAnchor: [14, 14],
       });
 
-      L.marker([o.lat, o.lon], { icon: iconA })
-        .bindPopup(`<b>🟢 Origem:</b> ${esc(originLabel)}`)
-        .addTo(this.layerRota);
-      L.marker([d.lat, d.lon], { icon: iconB })
-        .bindPopup(`<b>🔴 Destino:</b> ${esc(destLabel)}`)
-        .addTo(this.layerRota);
+      L.marker([o.lat, o.lon], { icon: iconA }).bindPopup(`<b>🟢 Origem:</b> ${esc(originLabel)}`).addTo(this.layerRota);
+      L.marker([d.lat, d.lon], { icon: iconB }).bindPopup(`<b>🔴 Destino:</b> ${esc(destLabel)}`).addTo(this.layerRota);
 
-      const bounds = L.latLngBounds(ativa.coords);
-      this.map.fitBounds(bounds, { padding: [45, 45] });
+      this.map.fitBounds(L.latLngBounds(ativa.coords), { padding: [55, 55] });
     }
   }
 
@@ -521,11 +542,15 @@ export class RioMapController {
     this.layerRota.clearLayers();
   }
 
+  async inspectPoint(lat, lon) {
+    this.map.flyTo([lat, lon], Math.max(this.map.getZoom(), 15.5), { animate: true, duration: 0.6 });
+    await this._handleMapClick({ latlng: L.latLng(lat, lon) });
+  }
+
   async _handleMapClick(e) {
     const lat = e.latlng.lat;
     const lon = e.latlng.lng;
 
-    // Se estamos escolhendo Origem/Destino no mapa
     if (this.pickMode) {
       const target = this.pickMode;
       this.setPickMode(null);
@@ -533,10 +558,10 @@ export class RioMapController {
       return;
     }
 
-    const zoomAtual = this.map.getZoom();
+    const zoomAtual = Math.round(this.map.getZoom());
     this.layerDestaque.clearLayers();
 
-    const popup = L.popup({ maxWidth: 340 })
+    const popup = L.popup({ maxWidth: 345 })
       .setLatLng(e.latlng)
       .setContent(`<div class="card-via"><b>🔎 Consultando trânsito real desta via...</b></div>`)
       .openOn(this.map);
@@ -551,27 +576,21 @@ export class RioMapController {
            </div>`
         : "";
 
-      const camProxHtml = info.camera_proxima
-        ? `<a class="card-cam-btn" href="${esc(info.camera_proxima.url)}" target="_blank" rel="noopener">
-             🎥 Câmera próxima (${info.camera_proxima.dist_m} m): ${esc(info.camera_proxima.nome)}
-           </a>`
-        : "";
-
       const routePickBtns = `
         <div class="card-btn-row">
-          <button class="card-via-btn alt" id="btn-via-orig">🟢 Origem da Rota</button>
-          <button class="card-via-btn alt" id="btn-via-dest">🔴 Destino da Rota</button>
+          <button class="card-via-btn alt" id="btn-via-orig">🟢 Origem Rota</button>
+          <button class="card-via-btn alt" id="btn-via-dest">🔴 Destino Rota</button>
+        </div>
+        <div class="card-btn-row">
+          <a class="card-via-btn alt" href="${esc(info.street_view_url)}" target="_blank" rel="noopener">🧭 Street View</a>
+          <button class="card-via-btn" style="margin-top:0;" id="btn-via-waze">⚠️ Ver no Waze</button>
         </div>
       `;
 
       let html = "";
       if (info.tem_fluxo) {
         if (info.trecho_coords?.length >= 2) {
-          L.polyline(info.trecho_coords, {
-            color: info.cor,
-            weight: 7,
-            opacity: 0.8,
-          }).addTo(this.layerDestaque);
+          L.polyline(info.trecho_coords, { color: info.cor, weight: 7, opacity: 0.82 }).addTo(this.layerDestaque);
         }
         const atrasoTxt =
           info.atraso_min > 0
@@ -580,16 +599,14 @@ export class RioMapController {
 
         html = `
           <div class="card-via">
-            <div class="card-via-head" style="border-bottom-color:${info.cor};">${esc(info.nivel_txt)}</div>
+            <div class="card-via-head" style="border-bottom-color:${info.cor};">${esc(info.nivel_txt)} (${info.fluidez_pct ?? 100}%)</div>
             <div><b>${esc(info.via)}</b></div>
             <div style="color:#475569; font-size:12px; margin-bottom:6px;">${esc(info.bairro)} • Rio de Janeiro</div>
             <div>Velocidade média: <b>${info.vel_atual} km/h</b> <span style="color:#64748b;">(normal: ${info.vel_livre} km/h)</span></div>
             <div>Tempo no trecho: <b>${info.tempo_min} min</b> • ${atrasoTxt}</div>
             ${alertaProxHtml}
-            ${camProxHtml}
             ${routePickBtns}
-            <div style="font-size:11px; color:#64748b; margin-top:5px;">Atualizado às ${esc(info.hora)} • Fonte: TomTom</div>
-            <button class="card-via-btn" id="btn-via-waze">⚠️ Ver também no Waze (PT-BR)</button>
+            <div style="font-size:10.5px; color:#64748b; margin-top:5px;">Atualizado às ${esc(info.hora)} • Fonte: TomTom</div>
           </div>
         `;
       } else {
@@ -603,18 +620,17 @@ export class RioMapController {
             <div style="color:#475569; font-size:12px; margin-bottom:6px;">${esc(info.bairro)} • Rio de Janeiro</div>
             <div style="font-size:12px; color:#334155;">${aviso}</div>
             ${alertaProxHtml}
-            ${camProxHtml}
             ${routePickBtns}
-            <button class="card-via-btn" id="btn-via-waze">⚠️ Ver no Waze (PT-BR)</button>
           </div>
         `;
       }
 
       popup.setContent(html);
 
-      const rotuloPonto = info.via && info.via !== "Via não identificada"
-        ? `${info.via} (${info.bairro})`
-        : info.bairro;
+      const rotuloPonto =
+        info.via && info.via !== "Via não identificada"
+          ? `${info.via} (${info.bairro})`
+          : info.bairro;
 
       document.getElementById("btn-via-waze")?.addEventListener("click", () => {
         this.map.closePopup();

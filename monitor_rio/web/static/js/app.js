@@ -1,18 +1,16 @@
 /**
- * Orquestrador principal do Monitor Trânsito Rio.
+ * Orquestrador principal do Monitor Trânsito Rio v9.2.
  */
 
-import { api, showToast } from "./api.js";
-import { CameraExplorer } from "./cameras.js";
-import { RioMapController } from "./map.js";
-import { RoutePlanner } from "./routing.js";
-import { UIController } from "./ui.js";
+import { api, showToast } from "./api.js?v=9.2.1";
+import { RioMapController } from "./map.js?v=9.2.1";
+import { RoutePlanner } from "./routing.js?v=9.2.1";
+import { UIController } from "./ui.js?v=9.2.1";
 
 class MonitorApp {
   constructor() {
     this.config = {
       refresh_interval_seconds: 45,
-      show_cameras_on_start: true,
       has_tomtom_key: false,
       tomtom_key_masked: "",
     };
@@ -27,28 +25,24 @@ class MonitorApp {
     this.btnPause = document.getElementById("btn-pause");
     this.btnRefresh = document.getElementById("btn-refresh");
 
-    // Instancia módulos com callbacks desacoplados
     this.mapCtrl = new RioMapController("pane-mapa", {
-      onCamerasVisibilityChange: (v) => this.ui?.syncCameraToggleButton(v),
       onRainVisibilityChange: (v) => this.ui?.syncRainToggleButton(v),
-      onToggleFavoriteCamera: (id) => this.cameras?.toggleFavorite(id),
       onOpenWazeAt: (lat, lon, zoom) => this.ui?.openWazeAt(lat, lon, zoom),
       onSetRoutePoint: (kind, pt) => this.routes?.setPoint(kind, pt, true),
       onMapPointPicked: (kind, lat, lon) => this.routes?.handleMapPicked(kind, lat, lon),
       onSelectRouteAlternative: (idx) => this.routes?.selectAlternative(idx),
     });
 
-    this.cameras = new CameraExplorer(this.mapCtrl, {
-      onOpenMapTab: () => this.ui.openMapTab(),
-      onForceReload: () => this.loadCameras(true),
-    });
-
-    this.ui = new UIController(this.mapCtrl, this.cameras, {
+    this.ui = new UIController(this.mapCtrl, {
       getConfig: () => this.config,
+      onForceRefresh: () => {
+        this.countdown = this.config.refresh_interval_seconds || 45;
+        this.refreshDashboard(true);
+      },
       onConfigSaved: (newCfg) => {
         this.config = newCfg;
         this.countdown = newCfg.refresh_interval_seconds || 45;
-        this.refreshDashboard();
+        this.refreshDashboard(true);
       },
     });
 
@@ -66,7 +60,7 @@ class MonitorApp {
   _bindGlobalControls() {
     this.btnRefresh?.addEventListener("click", () => {
       this.countdown = this.config.refresh_interval_seconds || 45;
-      this.refreshDashboard();
+      this.refreshDashboard(true);
     });
 
     this.btnPause?.addEventListener("click", () => {
@@ -90,10 +84,8 @@ class MonitorApp {
 
       this.ui.setBairros(boot.bairros || []);
       this.routes.setBairros(boot.bairros || []);
-      this.mapCtrl.setCamerasVisible(this.config.show_cameras_on_start !== false);
 
-      // Carrega painel e base completa de 7.300+ câmeras em paralelo
-      await Promise.all([this.refreshDashboard(), this.loadCameras(false)]);
+      await this.refreshDashboard(false);
       this._startTimer();
     } catch (err) {
       this.statusText.textContent = `Erro ao iniciar: ${err.message}`;
@@ -101,28 +93,13 @@ class MonitorApp {
     }
   }
 
-  async loadCameras(forceRefresh = false) {
-    try {
-      if (forceRefresh) {
-        showToast("Recarregando base completa de câmeras COR...", "info");
-      }
-      const data = await api.cameras(forceRefresh);
-      this.cameras.setCameras(data.cameras || [], data.meta || {});
-      if (forceRefresh) {
-        showToast(`Base atualizada: ${(data.cameras || []).length.toLocaleString("pt-BR")} câmeras carregadas!`, "success");
-      }
-    } catch (err) {
-      showToast(`Erro ao carregar câmeras COR: ${err.message}`, "error");
-    }
-  }
-
-  async refreshDashboard() {
+  async refreshDashboard(force = false) {
     if (this.loading) return;
     this.loading = true;
     this.liveDot?.classList.add("loading");
 
     try {
-      const d = await api.dashboard();
+      const d = await api.dashboard(force);
 
       this.mapCtrl.renderClima(d.clima);
       this.mapCtrl.renderAlertaRio(d.alerta_rio);
@@ -130,6 +107,8 @@ class MonitorApp {
       const markers = this.mapCtrl.renderIncidentes(d.incidentes);
       this.mapCtrl.renderCorVigilia(d.cor);
 
+      this.ui.renderExecutiveKpis(d.resumo);
+      this.ui.renderCorridors(d.corredores, d.resumo?.indice_fluidez);
       this.ui.setIncidents(markers);
       this.ui.renderWeatherSidebar(d.alerta_rio, d.clima);
       this.ui.renderNews(d.noticias);
@@ -152,7 +131,7 @@ class MonitorApp {
       if (this.loading || this.paused) return;
       this.countdown -= 1;
       if (this.countdown <= 0) {
-        this.refreshDashboard();
+        this.refreshDashboard(false);
       } else {
         this.timerLabel.textContent = `Atualiza em ${this.countdown}s`;
       }

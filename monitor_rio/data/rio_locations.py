@@ -252,6 +252,74 @@ NORMALIZACAO_PTBR: dict[str, str] = {
     "Veículo avariado": "Veículo enguiçado",
 }
 
+# 8 grandes corredores expressos do Rio monitorados em tempo real via TomTom Flow
+CORREDORES_EXPRESSOS: list[dict] = [
+    {
+        "id": "ponte",
+        "nome": "Ponte Rio-Niterói",
+        "trecho": "Acesso Rio / Vão Central",
+        "regiao": "Centro ↔ Niterói",
+        "lat": -22.8749,
+        "lon": -43.1955,
+    },
+    {
+        "id": "linha_vermelha",
+        "nome": "Linha Vermelha",
+        "trecho": "Altura Fundão / Galeão",
+        "regiao": "Centro ↔ Baixada",
+        "lat": -22.8589,
+        "lon": -43.2412,
+    },
+    {
+        "id": "linha_amarela",
+        "nome": "Linha Amarela",
+        "trecho": "Água Santa / Pedágio",
+        "regiao": "Zona Norte ↔ Barra",
+        "lat": -22.9073,
+        "lon": -43.3144,
+    },
+    {
+        "id": "av_brasil",
+        "nome": "Avenida Brasil",
+        "trecho": "Bonsucesso / Fiocruz",
+        "regiao": "Eixo Norte-Oeste",
+        "lat": -22.8617,
+        "lon": -43.2481,
+    },
+    {
+        "id": "reboucas",
+        "nome": "Túnel Rebouças",
+        "trecho": "Acesso Lagoa / Rio Comprido",
+        "regiao": "Zona Sul ↔ Zona Norte",
+        "lat": -22.9562,
+        "lon": -43.2102,
+    },
+    {
+        "id": "santa_barbara",
+        "nome": "Túnel Santa Bárbara",
+        "trecho": "Acesso Laranjeiras / Catumbi",
+        "regiao": "Zona Sul ↔ Centro",
+        "lat": -22.9278,
+        "lon": -43.1905,
+    },
+    {
+        "id": "av_americas",
+        "nome": "Av. das Américas",
+        "trecho": "Barra da Tijuca (Alvorada)",
+        "regiao": "Zona Oeste",
+        "lat": -23.0005,
+        "lon": -43.3658,
+    },
+    {
+        "id": "pres_vargas",
+        "nome": "Av. Presidente Vargas",
+        "trecho": "Centro / Candelária",
+        "regiao": "Centro",
+        "lat": -22.9022,
+        "lon": -43.1828,
+    },
+]
+
 
 def dist_metros(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Distância aproximada em metros usando fórmula de Haversine."""

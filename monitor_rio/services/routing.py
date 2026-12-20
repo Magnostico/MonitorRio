@@ -1,11 +1,4 @@
-"""Serviço de cálculo de rotas com trânsito ao vivo e integração completa Waze.
-
-Calcula até 3 rotas alternativas usando TomTom Routing API v1 (com tráfego em tempo
-real, atrasos por trecho e instruções curva a curva em PT-BR) com fallback automático
-para OSRM, cruza a rota com incidentes ativos e câmeras COR ao longo do trajeto, e
-gera links oficiais Waze (Live Map Directions, Deep Link de navegação no app e
-iframe focado no trajeto).
-"""
+"""Serviço de cálculo de rotas com trânsito ao vivo e integração completa Waze."""
 
 from __future__ import annotations
 
@@ -14,11 +7,9 @@ from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
-import requests
-
-from monitor_rio.config import FUSO_BR, HTTP_HEADERS
+from monitor_rio.config import FUSO_BR
 from monitor_rio.data.rio_locations import dist_metros
-from monitor_rio.services.cameras import cameras_no_trajeto
+from monitor_rio.http_client import get_http_session
 from monitor_rio.services.traffic import get_incidentes_cache
 
 
@@ -89,7 +80,6 @@ def _incidentes_no_trajeto(
     if not incidentes:
         return []
 
-    # Amostra pontos a cada ~250m
     amostra = [coords[0]]
     ultimo = coords[0]
     for pt in coords[1:]:
@@ -125,7 +115,6 @@ def _incidentes_no_trajeto(
 def _extrair_trechos_transito(
     route_raw: dict[str, Any], coords: list[list[float]]
 ) -> list[dict[str, Any]]:
-    """Extrai segmentos com lentidão/congestionamento reportados pelo TomTom."""
     trechos = []
     for sec in route_raw.get("sections") or []:
         if sec.get("sectionType") != "TRAFFIC":
@@ -170,7 +159,7 @@ def _rota_tomtom(
         params["avoid"] = "tollRoads"
 
     url = f"https://api.tomtom.com/routing/1/calculateRoute/{o_lat},{o_lon}:{d_lat},{d_lon}/json"
-    r = requests.get(url, params=params, timeout=14)
+    r = get_http_session().get(url, params=params, timeout=14)
     if r.status_code != 200:
         raise RuntimeError(f"TomTom Routing HTTP {r.status_code}")
 
@@ -218,7 +207,6 @@ def _rota_tomtom(
                 "trechos_transito": _extrair_trechos_transito(rt, coords),
                 "instrucoes": instrucoes[:60],
                 "incidentes_rota": _incidentes_no_trajeto(coords),
-                "cameras_rota": cameras_no_trajeto(coords, max_metros=180.0, max_itens=12),
             }
         )
     return rotas
@@ -231,10 +219,9 @@ def _rota_osrm_fallback(
         f"https://router.project-osrm.org/route/v1/driving/"
         f"{o_lon},{o_lat};{d_lon},{d_lat}"
     )
-    r = requests.get(
+    r = get_http_session().get(
         url,
         params={"overview": "full", "geometries": "geojson", "alternatives": "true"},
-        headers=HTTP_HEADERS,
         timeout=12,
     )
     if r.status_code != 200:
@@ -262,7 +249,6 @@ def _rota_osrm_fallback(
                 "trechos_transito": [],
                 "instrucoes": [],
                 "incidentes_rota": _incidentes_no_trajeto(coords),
-                "cameras_rota": cameras_no_trajeto(coords, max_metros=180.0, max_itens=12),
             }
         )
     return rotas
@@ -286,16 +272,16 @@ def calcular_rota(
     if chave:
         try:
             rotas = _rota_tomtom(o_lat, o_lon, d_lat, d_lon, chave, avoid_tolls, route_type)
-        except Exception as e:
-            aviso = f"TomTom indisponível ({e}); usando OSRM."
+        except Exception as exc:
+            aviso = f"TomTom indisponível ({exc}); usando OSRM."
 
     if not rotas:
         try:
             rotas = _rota_osrm_fallback(o_lat, o_lon, d_lat, d_lon)
-        except Exception as e:
+        except Exception as exc:
             return {
                 "ok": False,
-                "erro": f"Não foi possível traçar a rota ({e}). Você ainda pode abrir direto no Waze.",
+                "erro": f"Não foi possível traçar a rota ({exc}). Você ainda pode abrir direto no Waze.",
                 "links": links,
                 "rotas": [],
             }

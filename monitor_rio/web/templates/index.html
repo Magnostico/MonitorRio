@@ -4,9 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Monitor Trânsito Rio — Centro de Operações</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css" />
-  <link rel="stylesheet" href="/static/css/styles.css" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=9.2.1" />
 </head>
 <body>
   <div class="app-shell">
@@ -16,7 +18,10 @@
         <div class="brand">
           <div class="brand-icon">🚦</div>
           <div>
-            <div class="brand-title">Monitor Trânsito Rio</div>
+            <div class="brand-title">
+              Monitor Trânsito Rio
+              <span class="version-tag">v9.2</span>
+            </div>
             <div class="brand-sub">
               <span id="live-dot" class="live-dot"></span>
               <span id="status-text">Iniciando painel do Rio...</span>
@@ -29,12 +34,8 @@
           <button id="tab-waze" class="btn btn-sm btn-ghost" role="tab">⚠️ Waze Live</button>
         </div>
 
-        <button id="btn-open-route" class="btn btn-sm btn-waze" title="Planejar rota com trânsito e abrir no Waze">
+        <button id="btn-open-route" class="btn btn-sm btn-waze" title="Planejar rota com trânsito e abrir no Waze (tecla R)">
           🧭 Rota Waze
-        </button>
-
-        <button id="btn-toggle-cams" class="btn btn-sm btn-cam-on" title="Ligar/desligar câmeras COR no mapa">
-          🎥 Câmeras <span id="cams-count-badge" class="badge-count">...</span>
         </button>
 
         <button id="btn-toggle-rain" class="btn btn-sm" title="Ligar/desligar pluviômetros oficiais Alerta Rio">
@@ -44,13 +45,27 @@
 
       <div class="topbar-center">
         <div class="search-box" id="global-search-wrap">
-          <input
-            id="global-search"
-            class="input"
-            type="text"
-            placeholder="🔎 Buscar bairro, rua ou câmera COR (ex.: Tijuca, 004227)..."
-            autocomplete="off"
-          />
+          <div class="search-input-wrap">
+            <input
+              id="global-search"
+              name="rio_q_search"
+              class="input"
+              type="search"
+              placeholder="🔎 Pesquisar no mapa do Rio (ex.: Av Rio Branco 156, Nova América)..."
+              autocomplete="new-password"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              readonly
+              data-unlock-readonly="1"
+              data-lpignore="true"
+              data-1p-ignore="true"
+              data-bwignore="true"
+              data-dashlane-ignore="true"
+              data-form-type="other"
+            />
+            <button id="btn-clear-global-search" class="search-clear-btn" type="button" title="Limpar busca">✕</button>
+          </div>
           <button id="btn-global-search" class="btn btn-primary">Ir</button>
           <div id="global-search-list" class="dropdown-list"></div>
         </div>
@@ -59,8 +74,8 @@
       <div class="topbar-right">
         <span id="timer-label" class="timer-pill">Atualiza em --s</span>
         <button id="btn-pause" class="btn btn-icon" title="Pausar / retomar atualização automática">⏸️</button>
-        <button id="btn-refresh" class="btn" title="Atualizar todos os dados agora">🔄 Atualizar</button>
-        <button id="btn-settings" class="btn btn-icon" title="Configurações do painel">⚙️</button>
+        <button id="btn-refresh" class="btn" title="Forçar atualização agora (tecla F)">🔄 Atualizar</button>
+        <button id="btn-settings" class="btn btn-icon" title="Configurações e atalhos">⚙️</button>
       </div>
     </header>
 
@@ -68,17 +83,17 @@
     <main class="workspace">
       <aside id="sidebar" class="sidebar">
         <nav class="sidebar-tabs" aria-label="Painéis laterais">
-          <button class="stab active" data-pane="pane-route">
+          <button class="stab active" data-pane="pane-corridors">
+            <span class="stab-ico">🛣️</span>
+            <span>Vias</span>
+          </button>
+          <button class="stab" data-pane="pane-route">
             <span class="stab-ico">🧭</span>
             <span>Rotas</span>
           </button>
           <button class="stab" data-pane="pane-incidents">
             <span class="stab-ico">🚧</span>
             <span>Alertas <b id="stab-inc-n">0</b></span>
-          </button>
-          <button class="stab" data-pane="pane-cameras">
-            <span class="stab-ico">🎥</span>
-            <span>Câmeras</span>
           </button>
           <button class="stab" data-pane="pane-weather">
             <span class="stab-ico">🌧️</span>
@@ -91,8 +106,24 @@
         </nav>
 
         <div class="sidebar-body">
-          <!-- ========== ABA 1: ROTAS & WAZE ========== -->
-          <section id="pane-route" class="panel-pane active">
+          <!-- ========== ABA 1: VIAS EXPRESSAS (CORREDORES) ========== -->
+          <section id="pane-corridors" class="panel-pane active">
+            <div class="section-header">
+              <h2 class="section-title">🛣️ Corredores Expressos do Rio</h2>
+              <span id="corridors-index-badge" class="badge-count" style="background:rgba(34,197,94,0.2); color:#86efac;">--%</span>
+            </div>
+
+            <div class="hint-box">
+              Monitoramento em tempo real dos <b>8 principais corredores</b> do Rio (velocidade atual vs. fluxo livre). Clique em qualquer via para focar e inspecionar o trecho no mapa.
+            </div>
+
+            <div id="corridors-list" class="card-stack">
+              <div class="empty-state">Medindo velocidade nos corredores expressos...</div>
+            </div>
+          </section>
+
+          <!-- ========== ABA 2: ROTAS & WAZE ========== -->
+          <section id="pane-route" class="panel-pane">
             <div class="section-header">
               <h2 class="section-title">🧭 Planejador de Rota &amp; Waze</h2>
               <button id="btn-swap-route" class="btn btn-sm" title="Inverter origem e destino">⇅ Inverter</button>
@@ -101,13 +132,7 @@
             <div class="route-form">
               <div class="route-field-row" id="origin-wrap">
                 <span class="route-dot origin" title="Origem"></span>
-                <input
-                  id="route-origin"
-                  class="input"
-                  type="text"
-                  placeholder="Origem (bairro, rua ou clique no mapa)..."
-                  autocomplete="off"
-                />
+                <input id="route-origin" name="rio_rt_a" class="input" type="search" placeholder="Ponto de partida (ex.: Tijuca, Av Brasil 5000)..." autocomplete="new-password" spellcheck="false" readonly data-unlock-readonly="1" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" />
                 <button id="btn-gps-origin" class="btn btn-sm" title="Usar minha localização atual">📍</button>
                 <button id="btn-pick-origin" class="btn btn-sm" title="Escolher origem clicando no mapa">🎯</button>
                 <div id="origin-dropdown" class="dropdown-list"></div>
@@ -115,13 +140,7 @@
 
               <div class="route-field-row" id="dest-wrap">
                 <span class="route-dot dest" title="Destino"></span>
-                <input
-                  id="route-dest"
-                  class="input"
-                  type="text"
-                  placeholder="Destino (bairro, rua ou ponto no Rio)..."
-                  autocomplete="off"
-                />
+                <input id="route-dest" name="rio_rt_b" class="input" type="search" placeholder="Ponto de chegada (ex.: Centro, BarraShopping)..." autocomplete="new-password" spellcheck="false" readonly data-unlock-readonly="1" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" />
                 <button id="btn-pick-dest" class="btn btn-sm" title="Escolher destino clicando no mapa">🎯</button>
                 <div id="dest-dropdown" class="dropdown-list"></div>
               </div>
@@ -140,69 +159,42 @@
 
               <div class="route-submit-row">
                 <button id="btn-calc-route" class="btn btn-primary" style="flex:1;">🚗 Calcular Rota</button>
+                <button id="btn-save-route" class="btn" title="Salvar rota atual nas favoritas">⭐</button>
                 <button id="btn-clear-route" class="btn" title="Limpar rota do mapa">Limpar</button>
               </div>
             </div>
 
+            <div id="saved-routes-box" class="saved-routes-box"></div>
+
             <div id="route-results">
               <div class="hint-box">
-                Defina <b>Origem</b> e <b>Destino</b> acima — ou clique em qualquer via do mapa para marcar direto — para traçar rotas com trânsito ao vivo, ver <b>câmeras e alertas no trajeto</b> e abrir direto no <b>Waze</b>.
+                Defina <b>Origem</b> e <b>Destino</b> acima — ou clique em qualquer via do mapa — para traçar rotas com trânsito ao vivo, ver <b>alertas no trajeto</b> e enviar direto ao <b>Waze</b>.
               </div>
             </div>
           </section>
 
-          <!-- ========== ABA 2: OCORRÊNCIAS ========== -->
+          <!-- ========== ABA 3: OCORRÊNCIAS ========== -->
           <section id="pane-incidents" class="panel-pane">
             <div class="section-header">
               <h2 class="section-title">🚧 Obras e Acidentes Agora</h2>
               <span id="inc-total-label" style="font-size:11px; color:var(--text-muted);">0 ativas</span>
             </div>
 
+            <div style="margin-bottom:8px;">
+              <input id="inc-search-input" name="rio_inc_filter" class="input" type="search" placeholder="Filtrar ocorrências por via ou descrição..." autocomplete="new-password" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other" />
+            </div>
+
             <div id="inc-filter-chips" class="chips-row">
               <button class="chip active" data-cat="all">Todas</button>
               <button class="chip" data-cat="1">💥 Acidentes</button>
               <button class="chip" data-cat="8">⛔ Interdições</button>
-              <button class="chip" data-cat="7,9">🚧 Obras/Faixas</button>
-              <button class="chip" data-cat="6">🚗 Engarrafamento</button>
+              <button class="chip" data-cat="7,9">🚧 Obras</button>
+              <button class="chip" data-cat="6">🚗 Trânsito</button>
               <button class="chip" data-cat="11,4">🌊 Chuva/Alag.</button>
             </div>
 
             <div id="incidents-list" class="card-stack">
               <div class="empty-state">Carregando ocorrências do Rio...</div>
-            </div>
-          </section>
-
-          <!-- ========== ABA 3: CÂMERAS COR ========== -->
-          <section id="pane-cameras" class="panel-pane">
-            <div class="section-header">
-              <h2 class="section-title">🎥 Câmeras da Prefeitura / COR</h2>
-              <button id="btn-reload-cams" class="btn btn-sm" title="Recarregar base completa de câmeras">🔄 Base</button>
-            </div>
-
-            <div id="cams-meta-box" class="hint-box">
-              Carregando base completa de câmeras da Prefeitura do Rio...
-            </div>
-
-            <div style="margin-bottom:8px;">
-              <input
-                id="cam-search-input"
-                class="input"
-                type="text"
-                placeholder="Pesquisar rua, túnel, avenida ou código (ex.: 004227)..."
-                autocomplete="off"
-              />
-            </div>
-
-            <div id="cam-filter-chips" class="chips-row">
-              <button class="chip active" data-filter="todas">Todas</button>
-              <button class="chip" data-filter="online">🟢 Online</button>
-              <button class="chip" data-filter="favoritas">⭐ Favoritas</button>
-              <button class="chip" data-filter="fixa">Fixas</button>
-              <button class="chip" data-filter="movel">Móveis</button>
-            </div>
-
-            <div id="cameras-list" class="card-stack">
-              <div class="empty-state">Carregando lista de câmeras...</div>
             </div>
           </section>
 
@@ -217,7 +209,7 @@
             </div>
 
             <div class="section-header">
-              <h2 class="section-title">⛅ Clima por Bairro</h2>
+              <h2 class="section-title">⛅ Clima &amp; Previsão 3h</h2>
             </div>
             <div id="clima-bairros-list" class="card-stack"></div>
           </section>
@@ -235,10 +227,35 @@
         </div>
       </aside>
 
-      <button id="sidebar-toggle" class="sidebar-toggle" title="Recolher / expandir painel lateral">◀</button>
+      <button id="sidebar-toggle" class="sidebar-toggle" title="Recolher / expandir painel lateral (tecla B)">◀</button>
 
       <!-- ==================== MAPA / WAZE ==================== -->
       <section class="viewport">
+        <!-- Barra Flutuante Executiva de KPIs -->
+        <div id="kpi-strip" class="kpi-strip">
+          <div class="kpi-card" id="kpi-fluidity" title="Ver detalhes dos 8 corredores expressos">
+            <span class="kpi-ico">🛣️</span>
+            <div>
+              <div class="kpi-label">Fluidez Rio</div>
+              <div class="kpi-val" id="kpi-fluidity-val">--%</div>
+            </div>
+          </div>
+          <div class="kpi-card" id="kpi-incidents" title="Ver obras e acidentes ativos">
+            <span class="kpi-ico">🚧</span>
+            <div>
+              <div class="kpi-label">Alertas</div>
+              <div class="kpi-val" id="kpi-incidents-val">--</div>
+            </div>
+          </div>
+          <div class="kpi-card" id="kpi-weather" title="Ver pluviômetros Alerta Rio e previsão">
+            <span class="kpi-ico" id="kpi-weather-ico">⛅</span>
+            <div>
+              <div class="kpi-label">Centro / Chuva</div>
+              <div class="kpi-val" id="kpi-weather-val">--°C</div>
+            </div>
+          </div>
+        </div>
+
         <div id="pick-banner" class="pick-banner">
           <span id="pick-banner-text">Clique no mapa para escolher o ponto</span>
           <button id="btn-cancel-pick" class="btn btn-sm">Cancelar (Esc)</button>
@@ -246,12 +263,27 @@
 
         <div id="pane-mapa"></div>
 
+        <!-- Seletor rápido de estilo HD do mapa -->
+        <div id="map-style-bar" class="map-style-bar" aria-label="Estilo de renderização do mapa">
+          <button class="style-pill active" data-map-style="google_hd" title="Google Ruas + Trânsito HD Retina 2x">🚦 Google HD</button>
+          <button class="style-pill" data-map-style="night_hd" title="Modo Noturno Centro de Operações HD + Trânsito">🌙 Noite HD</button>
+          <button class="style-pill" data-map-style="sat_hd" title="Satélite + Trânsito HD Retina 2x">🛰️ Satélite HD</button>
+        </div>
+
         <div class="map-legend" id="map-legend">
           <span>🟢 Livre</span>
           <span>🟡 Moderado</span>
           <span>🔴 Intenso</span>
-          <span>🎥 COR Online (verde)</span>
-          <span>💡 Clique em uma via p/ velocidade real</span>
+          <span>💡 Clique em qualquer via para velocidade real</span>
+        </div>
+
+        <!-- Player flutuante de Animação do Radar de Chuva -->
+        <div id="radar-player" class="radar-player" title="Animar deslocamento das nuvens de chuva">
+          <button id="btn-radar-play" class="btn btn-sm btn-primary" style="border-radius:999px;">▶️ Radar</button>
+          <span id="radar-time-label" class="mono" style="color:#bae6fd; font-weight:700;">--:--</span>
+          <div class="radar-progress">
+            <div id="radar-progress-fill" class="radar-progress-fill"></div>
+          </div>
         </div>
 
         <div id="pane-waze">
@@ -289,41 +321,36 @@
   <div id="modal-settings" class="modal-backdrop" role="dialog" aria-modal="true">
     <div class="modal-card">
       <div class="modal-header">
-        <span>⚙️ Configurações do Painel</span>
+        <span>⚙️ Configurações &amp; Atalhos</span>
         <button id="btn-close-settings" class="btn btn-sm btn-ghost">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-group">
           <label class="form-label" for="cfg-interval">
-            Intervalo de atualização automática: <b id="cfg-interval-val">45s</b>
+            Intervalo de atualização automática: <b id="cfg-interval-val" class="mono">45s</b>
           </label>
           <input id="cfg-interval" type="range" min="20" max="120" step="5" value="45" style="width:100%;" />
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="cfg-tomtom">Chave API TomTom (Obras, Fluxo e Rotas)</label>
-          <input
-            id="cfg-tomtom"
-            class="input"
-            type="password"
-            placeholder="Deixe vazio para manter a chave atual"
-            autocomplete="off"
-          />
+          <label class="form-label" for="cfg-tomtom">Chave API TomTom (Corredores, Incidentes e Rotas)</label>
+          <input id="cfg-tomtom" class="input" type="password" placeholder="Deixe vazio para manter a chave atual" autocomplete="off" />
           <div id="cfg-tomtom-hint" style="font-size:11px; color:var(--text-muted); margin-top:4px;"></div>
         </div>
 
         <div class="form-group">
           <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px;">
-            <input id="cfg-show-cams" type="checkbox" checked />
-            Mostrar câmeras COR agrupadas ao iniciar
-          </label>
-        </div>
-
-        <div class="form-group" style="margin-bottom:0;">
-          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-size:12px;">
             <input id="cfg-persist-env" type="checkbox" checked />
             Salvar alterações no arquivo <code>.env</code> local
           </label>
+        </div>
+
+        <div style="border-top:1px solid var(--border); padding-top:10px; font-size:11.5px; color:var(--text-muted); line-height:1.7;">
+          <b style="color:var(--text-main);">⌨️ Atalhos rápidos:</b><br />
+          <span class="kbd">/</span> Buscar local &nbsp;•&nbsp;
+          <span class="kbd">R</span> Planejar Rota Waze &nbsp;•&nbsp;
+          <span class="kbd">F</span> Atualizar agora &nbsp;•&nbsp;
+          <span class="kbd">B</span> Ocultar painel lateral
         </div>
       </div>
       <div class="modal-footer">
@@ -355,12 +382,8 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <!-- Scripts externos (Leaflet + MarkerCluster + QR Code) -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
-
-  <!-- Módulos da aplicação -->
-  <script type="module" src="/static/js/app.js"></script>
+  <script type="module" src="/static/js/app.js?v=9.2.1"></script>
 </body>
 </html>

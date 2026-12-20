@@ -1,13 +1,12 @@
-"""Painel Trânsito Rio v8 — Versão single-cell compatível com Google Colab.
+"""Painel Trânsito Rio v9.1 — Versão single-cell compatível com Google Colab.
 
-Melhorias incluídas nesta versão em relação à v7:
-- Base completa atualizada da Prefeitura/COR (~7.304 câmeras: public/cameras.json + legado + status.json)
-- Link oficial do app COR usando apiId padronizado em 6 dígitos (?app=1)
-- Correção do TomTom Incident Details v5 (pt-PT normalizado para PT-BR; pt-BR retornava HTTP 400)
-- Planejador de Rota + Rota do Waze (Origem -> Destino no mapa com trânsito real, câmeras na rota,
-  botões "Abrir Rota no Waze", "App Waze" e foco na aba Waze Live)
-- Camada de 33 pluviômetros oficiais do Alerta Rio (websempre.rio.rj.gov.br)
-- Coleta paralela com ThreadPoolExecutor para atualização muito mais rápida
+Recursos incluídos:
+- Trânsito ao vivo (Google Trânsito + Waze Live PT-BR)
+- Obras, acidentes e interdições TomTom (pt-PT normalizado para PT-BR)
+- Planejador de Rota + Rota do Waze (Origem -> Destino com trânsito real, links Waze Directions e App)
+- 33 pluviômetros oficiais do Alerta Rio + clima por bairro + radar de nuvens RainViewer
+- Inspeção de qualquer via ao clicar no mapa (velocidade real, atraso, Street View e Waze)
+- Coleta paralela com ThreadPoolExecutor para atualização rápida
 """
 
 import json
@@ -27,13 +26,10 @@ from IPython.display import HTML, JSON, display
 # === CONFIGURAÇÕES ===
 intervalo_segundos = 45  #@param {type:"slider", min:20, max:120, step:5}
 chave_tomtom = "SUA_CHAVE_TOMTOM_AQUI"  #@param {type:"string"}
-mostrar_cameras_ao_iniciar = True  #@param {type:"boolean"}
 
-HEADERS = {"User-Agent": "PainelTransitoRioColab/8.0 (Monitor Urbano)"}
+HEADERS = {"User-Agent": "PainelTransitoRioColab/9.1 (Monitor Urbano)"}
 FUSO_BR = timezone(timedelta(hours=-3))
 _CACHE_INCIDENTES = []
-_CACHE_CAMERAS = None
-_CACHE_CAMERAS_ONLINE = 0
 
 BAIRROS_RIO = [
     ("Centro", -22.9035, -43.1780),
@@ -85,7 +81,7 @@ INDICE_BAIRROS = [
     ("Jardim Botânico", -22.9669, -43.2244), ("Jardim Guanabara", -22.8131, -43.2042),
     ("Lagoa", -22.9661, -43.2053), ("Lapa", -22.9133, -43.1806),
     ("Laranjeiras", -22.9344, -43.1878), ("Leblon", -22.9844, -43.2233),
-    ("Leme", -22.9628, -43.1678), ("Linha Amarela (Pedágio)", -22.9102, -43.3175),
+    ("Leme", -22.9628, -43.1678), ("Linha Amarela (Pedágio)", -22.9073, -43.3144),
     ("Lins de Vasconcelos", -22.9114, -43.2817), ("Madureira", -22.8750, -43.3340),
     ("Manguinhos", -22.8783, -43.2458), ("Maracanã", -22.9122, -43.2302),
     ("Marechal Hermes", -22.8617, -43.3706), ("Maria da Graça", -22.8856, -43.2603),
@@ -94,7 +90,7 @@ INDICE_BAIRROS = [
     ("Padre Miguel", -22.8788, -43.4486), ("Pavuna", -22.8069, -43.3647),
     ("Pechincha", -22.9289, -43.3536), ("Penha", -22.8414, -43.2772),
     ("Piedade", -22.8925, -43.3086), ("Pilares", -22.8806, -43.2950),
-    ("Ponte Rio-Niterói (Acesso Rio)", -22.8788, -43.2131), ("Praça da Bandeira", -22.9108, -43.2139),
+    ("Ponte Rio-Niterói (Acesso Rio)", -22.8749, -43.1955), ("Praça da Bandeira", -22.9108, -43.2139),
     ("Praça Seca", -22.8981, -43.3525), ("Quintino Bocaiúva", -22.8906, -43.3183),
     ("Ramos", -22.8519, -43.2564), ("Realengo", -22.8781, -43.4319),
     ("Recreio dos Bandeirantes", -23.0203, -43.4658), ("Riachuelo", -22.9022, -43.2572),
@@ -159,11 +155,6 @@ def _dist_metros(lat1, lon1, lat2, lon2):
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1 - a)))
 
 
-def _pad_id(raw_id):
-    digits = "".join(ch for ch in str(raw_id or "") if ch.isdigit())
-    return digits.zfill(6) if digits else ""
-
-
 def buscar_local_rio(termo):
     q = (termo or "").strip()
     if not q:
@@ -193,75 +184,6 @@ def buscar_local_rio(termo):
     except Exception:
         pass
     return JSON({"ok": False})
-
-
-def carregar_cameras_rio():
-    global _CACHE_CAMERAS, _CACHE_CAMERAS_ONLINE
-    if _CACHE_CAMERAS is not None:
-        return _CACHE_CAMERAS, {
-            "servico": "Câmeras COR",
-            "nivel": "ok",
-            "status": f"Em cache ({_CACHE_CAMERAS_ONLINE} online)",
-            "ms": 0,
-            "itens": len(_CACHE_CAMERAS),
-        }
-
-    t0 = time.perf_counter()
-    online_ids = set()
-    try:
-        rs = requests.get(
-            "https://raw.githubusercontent.com/rbravo/riocameras/master/public/status.json",
-            headers=HEADERS,
-            timeout=10,
-        )
-        if rs.status_code == 200:
-            online_ids = {_pad_id(x) for x in (rs.json().get("online") or []) if _pad_id(x)}
-    except Exception:
-        pass
-
-    cams_map = {}
-    for url in (
-        "https://raw.githubusercontent.com/rbravo/riocameras/master/public/cameras.json",
-        "https://raw.githubusercontent.com/rbravo/riocameras/master/camera_api_json.json",
-    ):
-        try:
-            r = requests.get(url, headers=HEADERS, timeout=14)
-            if r.status_code != 200:
-                continue
-            raw = r.json()
-            lista = raw.get("cameras", []) if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
-            for c in lista:
-                api_id = _pad_id(c.get("apiId") or c.get("id"))
-                if not api_id or api_id in cams_map:
-                    continue
-                try:
-                    lat = float(str(c.get("lat")).replace(",", "."))
-                    lon = float(str(c.get("lon")).replace(",", "."))
-                except (TypeError, ValueError):
-                    continue
-                if not (-23.25 <= lat <= -22.65 and -43.90 <= lon <= -42.95):
-                    continue
-                cams_map[api_id] = {
-                    "id": api_id,
-                    "nome": str(c.get("nome") or f"Câmera COR #{api_id}").strip(),
-                    "lat": round(lat, 6),
-                    "lon": round(lon, 6),
-                    "online": api_id in online_ids,
-                }
-        except Exception:
-            pass
-
-    ms = int((time.perf_counter() - t0) * 1000)
-    cams = sorted(cams_map.values(), key=lambda x: x["id"])
-    _CACHE_CAMERAS = cams
-    _CACHE_CAMERAS_ONLINE = sum(1 for c in cams if c["online"])
-    return cams, {
-        "servico": "Câmeras COR",
-        "nivel": "ok" if cams else "erro",
-        "status": f"Completa ({_CACHE_CAMERAS_ONLINE} online)" if cams else "Indisponível",
-        "ms": ms,
-        "itens": len(cams),
-    }
 
 
 def consultar_clima_bairros():
@@ -361,7 +283,7 @@ def consultar_radar_nuvens():
 def consultar_incidentes_tomtom(api_key):
     global _CACHE_INCIDENTES
     chave = (api_key or "").strip()
-    if not chave:
+    if not chave or chave == "SUA_CHAVE_TOMTOM_AQUI":
         _CACHE_INCIDENTES = []
         return [], {"servico": "Obras/Acidentes (TomTom)", "nivel": "off", "status": "Sem chave", "ms": 0, "itens": 0}
 
@@ -429,35 +351,6 @@ def consultar_incidentes_tomtom(api_key):
         return [], {"servico": "Obras/Acidentes (TomTom)", "nivel": "erro", "status": type(e).__name__, "ms": int((time.perf_counter() - t0) * 1000), "itens": 0}
 
 
-def consultar_cor_vigilia():
-    t0 = time.perf_counter()
-    try:
-        r = requests.get("https://api.dados.rio/v2/adm_cor_comando/ocorrencias/", headers=HEADERS, timeout=5)
-        ms = int((time.perf_counter() - t0) * 1000)
-        if r.status_code != 200:
-            return [], {"servico": "COR Dados Rio (vigília)", "nivel": "aviso", "status": f"HTTP {r.status_code}", "ms": ms, "itens": 0}
-        raw = r.json()
-        lista = raw if isinstance(raw, list) else raw.get("eventos", raw.get("results", []))
-        ocorrencias = []
-        for item in lista:
-            if not isinstance(item, dict):
-                continue
-            try:
-                lat = float(item.get("latitude") or item.get("lat"))
-                lon = float(item.get("longitude") or item.get("lon"))
-            except (TypeError, ValueError):
-                continue
-            if -23.25 <= lat <= -22.65 and -43.90 <= lon <= -42.95:
-                ocorrencias.append({
-                    "titulo": str(item.get("titulo") or item.get("tipo") or "Ocorrência COR")[:120],
-                    "bairro": str(item.get("bairro") or item.get("descricao") or ""),
-                    "lat": lat, "lon": lon,
-                })
-        return ocorrencias, {"servico": "COR Dados Rio (vigília)", "nivel": "ok", "status": "Online", "ms": ms, "itens": len(ocorrencias)}
-    except Exception as e:
-        return [], {"servico": "COR Dados Rio (vigília)", "nivel": "aviso", "status": type(e).__name__, "ms": int((time.perf_counter() - t0) * 1000), "itens": 0}
-
-
 def consultar_noticias_rio():
     t0 = time.perf_counter()
     try:
@@ -494,11 +387,10 @@ def calcular_rota_waze(o_lat, o_lon, d_lat, d_lon, api_key, evitar_pedagio=False
     to_ll = quote(f"ll.{d_lat:.6f},{d_lon:.6f}", safe=".")
     waze_dir = f"https://www.waze.com/pt-BR/live-map/directions?from={from_ll}&to={to_ll}&navigate=yes"
     waze_app = f"https://www.waze.com/ul?ll={d_lat:.6f},{d_lon:.6f}&navigate=yes" + ("&avoid_tolls=true" if evitar_pedagio else "")
-    waze_embed = f"https://embed.waze.com/pt-BR/iframe?zoom=13&lat={(o_lat+d_lat)/2:.5f}&lon={(o_lon+d_lon)/2:.5f}&pin=1&ct=livemap"
 
     rotas = []
     chave = (api_key or "").strip()
-    if chave:
+    if chave and chave != "SUA_CHAVE_TOMTOM_AQUI":
         try:
             params = {
                 "key": chave, "traffic": "true", "travelMode": "car",
@@ -536,7 +428,7 @@ def calcular_rota_waze(o_lat, o_lon, d_lat, d_lon, api_key, evitar_pedagio=False
             )
             if r.status_code == 200:
                 agora = datetime.now(FUSO_BR)
-                for idx, rt in enumerate((r.json().get("routes") or [])[:2]):
+                for rt in (r.json().get("routes") or [])[:2]:
                     pts = [[c[1], c[0]] for c in (rt.get("geometry") or {}).get("coordinates", [])]
                     t_s = float(rt.get("duration") or 0)
                     rotas.append({
@@ -552,7 +444,6 @@ def calcular_rota_waze(o_lat, o_lon, d_lat, d_lon, api_key, evitar_pedagio=False
         "rotas": rotas,
         "waze_dir": waze_dir,
         "waze_app": waze_app,
-        "waze_embed": waze_embed,
     })
 
 
@@ -579,23 +470,14 @@ def inspecionar_ponto_via(lat, lon, zoom_mapa, api_key):
             menor_d = d
             prox_inc = {"emoji": inc["emoji"], "tipo": inc["tipo"], "desc": inc["desc"], "dist_m": round(d)}
 
-    prox_cam, menor_c = None, 600.0
-    for c in (_CACHE_CAMERAS or []):
-        if abs(c["lat"] - lat) > 0.009 or abs(c["lon"] - lon) > 0.009:
-            continue
-        d = _dist_metros(lat, lon, c["lat"], c["lon"])
-        if d < menor_c:
-            menor_c = d
-            prox_cam = {"id": c["id"], "nome": c["nome"], "dist_m": round(d)}
-
     resultado = {
         "via": via, "bairro": bairro, "tem_fluxo": False,
         "hora": datetime.now(FUSO_BR).strftime("%H:%M:%S"),
-        "trecho_coords": [], "incidente_proximo": prox_inc, "camera_proxima": prox_cam,
+        "trecho_coords": [], "incidente_proximo": prox_inc,
     }
 
     chave = (api_key or "").strip()
-    if chave:
+    if chave and chave != "SUA_CHAVE_TOMTOM_AQUI":
         zoom_tt = min(max(int(zoom_mapa or 14), 10), 18)
         try:
             r = requests.get(
@@ -636,47 +518,41 @@ def inspecionar_ponto_via(lat, lon, zoom_mapa, api_key):
     return JSON(resultado)
 
 
-def atualizar_painel_rio(api_key, enviar_cameras=False):
-    with ThreadPoolExecutor(max_workers=7) as pool:
-        f_cams = pool.submit(carregar_cameras_rio)
+def atualizar_painel_rio(api_key):
+    with ThreadPoolExecutor(max_workers=5) as pool:
         f_clima = pool.submit(consultar_clima_bairros)
         f_alerta = pool.submit(consultar_alerta_rio)
         f_radar = pool.submit(consultar_radar_nuvens)
         f_inc = pool.submit(consultar_incidentes_tomtom, api_key)
-        f_cor = pool.submit(consultar_cor_vigilia)
         f_news = pool.submit(consultar_noticias_rio)
 
-        cameras, h_cams = f_cams.result()
         clima, h_clima = f_clima.result()
         alerta_rio, h_alerta = f_alerta.result()
         radar, h_radar = f_radar.result()
         incidentes, h_tomtom = f_inc.result()
-        cor, h_cor = f_cor.result()
         noticias, h_g1 = f_news.result()
 
     saude = [
         {"servico": "Trânsito Google", "nivel": "ok", "status": "Ao vivo", "ms": 0, "itens": "PT-BR"},
-        h_tomtom, h_cams, h_clima, h_alerta, h_radar, h_g1, h_cor,
+        h_tomtom, h_clima, h_alerta, h_radar, h_g1,
     ]
     return JSON({
         "atualizado_em": datetime.now(FUSO_BR).strftime("%H:%M:%S"),
-        "cameras": cameras if enviar_cameras else [],
         "clima": clima,
         "alerta_rio": alerta_rio,
         "radar": radar,
         "incidentes": incidentes,
-        "cor": cor,
         "noticias": noticias,
         "saude": saude,
     })
 
 
-output.register_callback("rio_v8.atualizar", atualizar_painel_rio)
-output.register_callback("rio_v8.inspecionar", inspecionar_ponto_via)
-output.register_callback("rio_v8.buscar_local", buscar_local_rio)
-output.register_callback("rio_v8.calcular_rota", calcular_rota_waze)
+output.register_callback("rio_v9.atualizar", atualizar_painel_rio)
+output.register_callback("rio_v9.inspecionar", inspecionar_ponto_via)
+output.register_callback("rio_v9.buscar_local", buscar_local_rio)
+output.register_callback("rio_v9.calcular_rota", calcular_rota_waze)
 
-box_id = f"rio-v8-{uuid.uuid4().hex[:8]}"
+box_id = f"rio-v9-{uuid.uuid4().hex[:8]}"
 
 template_html = """
 <style>
@@ -685,9 +561,8 @@ template_html = """
   .rio-btn { background: #334155; color: #fff; border: none; padding: 6px 11px; border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 12px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
   .rio-btn:hover { background: #475569; }
   .rio-btn.ativo { background: #2563eb; }
-  .rio-btn.cam-on { background: #15803d; }
   .rio-btn.waze { background: #0284c7; }
-  #__BOX_ID__-dica, #__BOX_ID__-rota-bar { padding: 8px 14px; background: #111827; border-top: 1px solid #1e293b; font-size: 12px; color: #cbd5e1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  #__BOX_ID__-rota-bar { padding: 8px 14px; background: #111827; border-top: 1px solid #1e293b; font-size: 12px; color: #cbd5e1; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .busca-input { padding: 6px 10px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 12.5px; outline: none; }
   .busca-input:focus { border-color: #38bdf8; }
   #__BOX_ID__-pills { display: flex; flex-wrap: wrap; gap: 7px; padding: 8px 14px; background: #0b1220; border-top: 1px solid #1e293b; font-size: 11.5px; }
@@ -700,12 +575,8 @@ template_html = """
   .inc-card, .news-card { display: block; text-decoration: none; background: #1e293b; border-left: 4px solid #dc2626; border-radius: 6px; padding: 8px 10px; color: #f8fafc; font-size: 12px; cursor: pointer; }
   .clima-pill { display: inline-flex; width: max-content; transform: translate(-50%, -50%); background: rgba(15, 23, 42, 0.9); color: #f8fafc; border: 1.5px solid #38bdf8; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 700; white-space: nowrap; }
   .inc-pin { width: 26px; height: 26px; border-radius: 50%; border: 2px solid #fff; display: flex; align-items: center; justify-content: center; font-size: 13px; }
-  .cam-pin { width: 22px; height: 22px; border-radius: 50%; background: #0f172a; color: #7dd3fc; border: 2px solid #38bdf8; display: flex; align-items: center; justify-content: center; font-size: 11px; }
-  .cam-pin.on { color: #4ade80; border-color: #22c55e; }
-  .cam-cluster { background: rgba(15, 23, 42, 0.92); color: #86efac; border: 2px solid #22c55e; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
   .card-via { font-family: system-ui, sans-serif; min-width: 245px; color: #0f172a; line-height: 1.45; }
   .card-via-head { font-size: 14px; font-weight: 700; padding-bottom: 5px; margin-bottom: 6px; border-bottom: 3px solid #ef4444; }
-  .leaflet-container a.card-cam-btn { margin-top: 8px; width: 100%; background: #16a34a; color: #fff !important; padding: 7px 10px; border-radius: 6px; font-weight: 700; font-size: 12px; display: block; text-align: center; text-decoration: none; box-sizing: border-box; }
   .card-via-btn { margin-top: 7px; width: 100%; background: #0284c7; color: #fff !important; border: none; padding: 6px 10px; border-radius: 6px; font-weight: 600; font-size: 12px; cursor: pointer; display: block; text-align: center; text-decoration: none; box-sizing: border-box; }
 </style>
 
@@ -714,7 +585,6 @@ template_html = """
     <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
       <button id="__BOX_ID__-tab-mapa" class="rio-btn ativo">🗺️ Mapa Rio</button>
       <button id="__BOX_ID__-tab-waze" class="rio-btn">⚠️ Waze Live (PT-BR)</button>
-      <button id="__BOX_ID__-btn-cams" class="rio-btn cam-on">🎥 Câmeras</button>
       <span id="__BOX_ID__-status">Carregando dados do Rio...</span>
     </div>
     <div style="display:flex; align-items:center; gap:8px;">
@@ -752,61 +622,41 @@ template_html = """
   const BOX_ID = "__BOX_ID__";
   const INTERVALO = __INTERVALO__;
   const CHAVE_TOMTOM = __CHAVE_TOMTOM__;
-  const MOSTRAR_CAMERAS_INIT = __MOSTRAR_CAMERAS__;
   const INDICE_BAIRROS = __INDICE_BAIRROS__;
 
-  if (window.__rioV8Timer) clearInterval(window.__rioV8Timer);
+  if (window.__rioV9Timer) clearInterval(window.__rioV9Timer);
   const $ = (s) => document.getElementById(BOX_ID + "-" + s);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const norm = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
   $("bairros-dl").innerHTML = INDICE_BAIRROS.map(([n]) => `<option value="${esc(n)}"></option>`).join("");
 
-  function carregarLibs(cb) {
+  function carregarLeaflet(cb) {
     if (!document.getElementById("leaflet-css-colab")) {
       const l = document.createElement("link"); l.id = "leaflet-css-colab"; l.rel = "stylesheet";
       l.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"; document.head.appendChild(l);
     }
-    if (!document.getElementById("leaflet-mc-css-colab")) {
-      const l2 = document.createElement("link"); l2.id = "leaflet-mc-css-colab"; l2.rel = "stylesheet";
-      l2.href = "https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"; document.head.appendChild(l2);
-    }
-    const loadMc = () => {
-      if (window.L && window.L.markerClusterGroup) return cb();
-      const s = document.createElement("script"); s.src = "https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js";
-      s.onload = cb; document.head.appendChild(s);
-    };
-    if (window.L) return loadMc();
-    const s1 = document.createElement("script"); s1.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-    s1.onload = loadMc; document.head.appendChild(s1);
+    if (window.L) return cb();
+    const s = document.createElement("script"); s.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+    s.onload = cb; document.head.appendChild(s);
   }
 
-  carregarLibs(() => {
+  carregarLeaflet(() => {
     const googleTransito = L.tileLayer("https://mt1.google.com/vt/lyrs=m,traffic&hl=pt-BR&x={x}&y={y}&z={z}", { attribution: "Google Trânsito" });
     const sateliteTransito = L.tileLayer("https://mt1.google.com/vt/lyrs=y,traffic&hl=pt-BR&x={x}&y={y}&z={z}", { attribution: "Satélite + Trânsito" });
-    const layerIncidentes = L.layerGroup(), layerClima = L.layerGroup(), layerAlerta = L.layerGroup(), layerRadar = L.layerGroup(), layerCOR = L.layerGroup(), layerRota = L.layerGroup(), layerDestaque = L.layerGroup();
-    const layerCameras = L.markerClusterGroup({
-      maxClusterRadius: 55, disableClusteringAtZoom: 16, chunkedLoading: true,
-      iconCreateFunction: (cl) => {
-        const n = cl.getChildCount(), sz = n >= 100 ? 36 : n >= 20 ? 32 : 28;
-        return L.divIcon({ html: `<div class="cam-cluster" style="width:${sz}px;height:${sz}px;">${n}</div>`, className: "", iconSize: [sz, sz] });
-      }
-    });
+    const layerIncidentes = L.layerGroup(), layerClima = L.layerGroup(), layerAlerta = L.layerGroup(), layerRadar = L.layerGroup(), layerRota = L.layerGroup(), layerDestaque = L.layerGroup();
 
-    const iniciais = [googleTransito, layerIncidentes, layerClima, layerRadar, layerCOR, layerRota, layerDestaque];
-    if (MOSTRAR_CAMERAS_INIT) iniciais.push(layerCameras);
-    const mapa = L.map(BOX_ID + "-pane-mapa", { center: [-22.908, -43.240], zoom: 12, layers: iniciais });
+    const mapa = L.map(BOX_ID + "-pane-mapa", {
+      center: [-22.908, -43.240], zoom: 12,
+      layers: [googleTransito, layerIncidentes, layerClima, layerRadar, layerRota, layerDestaque]
+    });
 
     L.control.layers(
       { "🚦 Google Trânsito": googleTransito, "🛰️ Satélite + Trânsito": sateliteTransito },
-      { "🚧 Incidentes TomTom": layerIncidentes, "🎥 Câmeras COR (7.300+)": layerCameras, "⛅ Clima": layerClima, "🌧️ Alerta Rio": layerAlerta, "📡 Radar": layerRadar, "🚨 COR": layerCOR, "🧭 Rota": layerRota }
+      { "🚧 Incidentes TomTom": layerIncidentes, "⛅ Clima": layerClima, "🌧️ Alerta Rio": layerAlerta, "📡 Radar": layerRadar, "🧭 Rota": layerRota }
     ).addTo(mapa);
 
-    let camsOn = MOSTRAR_CAMERAS_INIT, camsRender = false, radarUrl = null, aba = "inc", listaInc = [], listaNews = [], seg = INTERVALO, busy = false;
-    const syncCams = () => { $("btn-cams").classList.toggle("cam-on", camsOn); $("btn-cams").textContent = camsOn ? "🎥 Câmeras: ON" : "🎥 Câmeras: OFF"; };
-    syncCams();
-    $("btn-cams").addEventListener("click", () => { camsOn = !camsOn; if (camsOn) mapa.addLayer(layerCameras); else mapa.removeLayer(layerCameras); syncCams(); });
-
+    let radarUrl = null, aba = "inc", listaInc = [], listaNews = [], seg = INTERVALO, busy = false;
     const abrirMapa = () => { $("tab-mapa").classList.add("ativo"); $("tab-waze").classList.remove("ativo"); $("pane-mapa").style.display = "block"; $("pane-waze").style.display = "none"; setTimeout(() => mapa.invalidateSize(), 100); };
     const abrirWaze = (url) => { $("waze-full").src = url; $("tab-waze").classList.add("ativo"); $("tab-mapa").classList.remove("ativo"); $("pane-mapa").style.display = "none"; $("pane-waze").style.display = "block"; };
     $("tab-mapa").addEventListener("click", abrirMapa);
@@ -816,7 +666,7 @@ template_html = """
       const q = norm(txt);
       const hit = INDICE_BAIRROS.find(([n]) => norm(n) === q) || INDICE_BAIRROS.find(([n]) => norm(n).includes(q));
       if (hit) return { nome: hit[0], lat: hit[1], lon: hit[2] };
-      const res = await google.colab.kernel.invokeFunction("rio_v8.buscar_local", [txt], {});
+      const res = await google.colab.kernel.invokeFunction("rio_v9.buscar_local", [txt], {});
       const d = typeof res.data["application/json"] === "string" ? JSON.parse(res.data["application/json"]) : res.data["application/json"];
       return d.ok ? d : null;
     }
@@ -827,7 +677,7 @@ template_html = """
       $("rota-res").textContent = "Calculando rota...";
       const o = await resolverPonto(oTxt), d = await resolverPonto(dTxt);
       if (!o || !d) { $("rota-res").textContent = "Local não encontrado."; return; }
-      const res = await google.colab.kernel.invokeFunction("rio_v8.calcular_rota", [o.lat, o.lon, d.lat, d.lon, CHAVE_TOMTOM, $("no-toll").checked], {});
+      const res = await google.colab.kernel.invokeFunction("rio_v9.calcular_rota", [o.lat, o.lon, d.lat, d.lon, CHAVE_TOMTOM, $("no-toll").checked], {});
       const p = typeof res.data["application/json"] === "string" ? JSON.parse(res.data["application/json"]) : res.data["application/json"];
       layerRota.clearLayers();
       if (p.ok && p.rotas.length) {
@@ -856,27 +706,18 @@ template_html = """
     mapa.on("click", async (e) => {
       layerDestaque.clearLayers();
       const pop = L.popup({ maxWidth: 330 }).setLatLng(e.latlng).setContent(`<div class="card-via"><b>🔎 Consultando via...</b></div>`).openOn(mapa);
-      const res = await google.colab.kernel.invokeFunction("rio_v8.inspecionar", [e.latlng.lat, e.latlng.lng, mapa.getZoom(), CHAVE_TOMTOM], {});
+      const res = await google.colab.kernel.invokeFunction("rio_v9.inspecionar", [e.latlng.lat, e.latlng.lng, mapa.getZoom(), CHAVE_TOMTOM], {});
       const info = typeof res.data["application/json"] === "string" ? JSON.parse(res.data["application/json"]) : res.data["application/json"];
       if (info.trecho_coords?.length >= 2) L.polyline(info.trecho_coords, { color: info.cor, weight: 7, opacity: 0.8 }).addTo(layerDestaque);
-      const camHtml = info.camera_proxima ? `<a class="card-cam-btn" href="https://appcor.cor-rio.work/camera/${encodeURIComponent(info.camera_proxima.id)}/?app=1" target="_blank">🎥 Câmera próxima (${info.camera_proxima.dist_m} m): ${esc(info.camera_proxima.nome)}</a>` : "";
-      pop.setContent(`<div class="card-via"><div class="card-via-head" style="border-bottom-color:${info.cor || "#2563eb"};">${esc(info.nivel_txt || info.via)}</div><div><b>${esc(info.via)}</b> • ${esc(info.bairro)}</div>${info.tem_fluxo ? `<div>Velocidade: <b>${info.vel_atual} km/h</b> (normal ${info.vel_livre}) • ${info.tempo_min} min</div>` : ""}${camHtml}<a class="card-via-btn" href="https://www.waze.com/ul?ll=${e.latlng.lat.toFixed(6)},${e.latlng.lng.toFixed(6)}&navigate=yes" target="_blank">🚗 Navegar até aqui no Waze</a></div>`);
+      const svUrl = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${e.latlng.lat.toFixed(6)},${e.latlng.lng.toFixed(6)}`;
+      pop.setContent(`<div class="card-via"><div class="card-via-head" style="border-bottom-color:${info.cor || "#2563eb"};">${esc(info.nivel_txt || info.via)}</div><div><b>${esc(info.via)}</b> • ${esc(info.bairro)}</div>${info.tem_fluxo ? `<div>Velocidade: <b>${info.vel_atual} km/h</b> (normal ${info.vel_livre}) • ${info.tempo_min} min</div>` : ""}<a class="card-via-btn" style="background:#1e293b;" href="${svUrl}" target="_blank">🧭 Ver no Google Street View</a><a class="card-via-btn" href="https://www.waze.com/ul?ll=${e.latlng.lat.toFixed(6)},${e.latlng.lng.toFixed(6)}&navigate=yes" target="_blank">🚗 Navegar até aqui no Waze</a></div>`);
     });
 
     async function atualizar() {
       if (busy) return; busy = true;
       try {
-        const res = await google.colab.kernel.invokeFunction("rio_v8.atualizar", [CHAVE_TOMTOM, !camsRender], {});
+        const res = await google.colab.kernel.invokeFunction("rio_v9.atualizar", [CHAVE_TOMTOM], {});
         const d = typeof res.data["application/json"] === "string" ? JSON.parse(res.data["application/json"]) : res.data["application/json"];
-        if (!camsRender && d.cameras?.length) {
-          layerCameras.clearLayers();
-          const icOff = L.divIcon({ className: "", html: `<div class="cam-pin">🎥</div>`, iconSize: [22, 22], iconAnchor: [11, 11] });
-          const icOn = L.divIcon({ className: "", html: `<div class="cam-pin on">🎥</div>`, iconSize: [22, 22], iconAnchor: [11, 11] });
-          layerCameras.addLayers(d.cameras.map(c => L.marker([c.lat, c.lon], { icon: c.online ? icOn : icOff })
-            .bindPopup(`<div class="card-via"><div class="card-via-head" style="border-bottom-color:#16a34a;">🎥 Câmera COR #${esc(c.id)}</div><div><b>${esc(c.nome)}</b></div><a class="card-cam-btn" href="https://appcor.cor-rio.work/camera/${encodeURIComponent(c.id)}/?app=1" target="_blank">▶ Abrir vídeo ao vivo (COR Direto)</a></div>`)
-            .bindTooltip(`🎥 ${c.nome}`)));
-          camsRender = true;
-        }
         layerClima.clearLayers();
         for (const c of d.clima) L.marker([c.lat, c.lon], { icon: L.divIcon({ className: "", html: `<div class="clima-pill">${c.emoji} ${Math.round(c.temp)}°C</div>`, iconSize: [0, 0] }) }).addTo(layerClima);
         layerAlerta.clearLayers();
@@ -898,7 +739,7 @@ template_html = """
     }
     $("refresh").addEventListener("click", () => { seg = INTERVALO; atualizar(); });
     atualizar();
-    window.__rioV8Timer = setInterval(() => { if (busy) return; seg -= 1; if (seg <= 0) atualizar(); else $("timer").textContent = `Atualiza em ${seg}s`; }, 1000);
+    window.__rioV9Timer = setInterval(() => { if (busy) return; seg -= 1; if (seg <= 0) atualizar(); else $("timer").textContent = `Atualiza em ${seg}s`; }, 1000);
   });
 })();
 </script>
@@ -909,7 +750,6 @@ html_final = (
     .replace("__BOX_ID__", box_id)
     .replace("__INTERVALO__", str(intervalo_segundos))
     .replace("__CHAVE_TOMTOM__", json.dumps(chave_tomtom))
-    .replace("__MOSTRAR_CAMERAS__", "true" if mostrar_cameras_ao_iniciar else "false")
     .replace("__INDICE_BAIRROS__", json.dumps(INDICE_BAIRROS))
 )
 

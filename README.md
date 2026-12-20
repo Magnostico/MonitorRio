@@ -1,35 +1,28 @@
-# 🚦 Monitor Trânsito Rio — Centro de Operações Pessoal
+# 🚦 Monitor Trânsito Rio v9.2 — Centro de Operações Pessoal
 
-Painel profissional de monitoramento urbano do **Rio de Janeiro** com trânsito em tempo real, mais de **7.300 câmeras da Prefeitura/COR**, **Planejador de Rotas com Integração Waze**, **Pluviômetros oficiais do Alerta Rio**, radar de chuvas e notícias do G1 Rio.
+Painel profissional de monitoramento urbano do **Rio de Janeiro** com leitura em tempo real dos **8 grandes corredores expressos**, obras e acidentes, **Planejador de Rotas com Integração Waze**, **Radar de Chuvas Animado**, **Pluviômetros oficiais do Alerta Rio** e notícias do G1 Rio.
 
 ---
 
-## ✨ Principais Melhorias em Relação à Versão Anterior (v7)
+## ✨ Funcionalidades Principais
 
-1. **Correção das Câmeras da Prefeitura/COR (~3.684 → ~7.304 câmeras):**
-   - A versão anterior consultava o arquivo legado `camera_api_json.json` (novembro/2025, com apenas 3.684 câmeras), deixando milhares de câmeras presentes no app COR.Rio de fora.
-   - Agora o painel carrega e mescla a base completa atualizada (`public/cameras.json` + registros exclusivos legados + `public/status.json`), padronizando o `apiId` em 6 dígitos com o link oficial do app (`https://appcor.cor-rio.work/camera/{apiId}/?app=1`).
-   - Inclui busca instantânea por rua/túnel/código, filtro de câmeras verificadas online, **⭐ Favoritas salvas localmente** e cache em disco.
+* **🔎 Busca de Endereços Estilo Google Maps:** autocomplete em tempo real com **TomTom Fuzzy Search v2** para **rua + número exato, CEP, shoppings, hospitais, estabelecimentos e bairros** (com histórico recente, destaque de texto e navegação por teclado `↑ ↓ Enter`) tanto na busca global quanto em Origem/Destino das rotas.
+* **🖥️ Mapa HD Retina 2× (`512×512`) & Zoom Suave:** Google Ruas + Trânsito HD (`scale=2`), **Modo Noturno Centro de Operações HD + Fluxo de Trânsito HD** (via proxy seguro que protege sua chave no backend), Satélite HD, TomTom Dia HD e Carto HD com seletor rápido de estilo em 1 clique.
+* **🛣️ 8 Corredores Expressos em Tempo Real:** Ponte Rio-Niterói, Linha Vermelha, Linha Amarela, Av. Brasil, Túnel Rebouças, Túnel Santa Bárbara, Av. das Américas e Av. Presidente Vargas com velocidade atual vs. livre, barra de fluidez e **Índice de Fluidez do Rio**.
+* **🧭 Planejador de Rotas + Waze + Rotas Salvas:** até 3 alternativas com trânsito real (TomTom + fallback OSRM), alertas detectados ao longo do trajeto, passo a passo em PT-BR, rotas favoritas em 1 clique, **Abrir Rota Completa no Waze**, **App Waze**, **Waze Embutido** e **QR Code para celular**.
+* **🚧 Obras, Acidentes e Interdições Ao Vivo:** camada interativa no mapa + barra lateral com filtros por categoria e busca textual.
+* **🔍 Inspeção de Qualquer Via:** clique em qualquer rua/avenida para consultar velocidade real, atraso, destaque do trecho, incidente próximo, **Google Street View**, **Waze** ou marcar como Origem/Destino de rota.
+* **📡 Radar de Chuvas Animado + Alerta Rio:** animação contínua dos últimos quadros de nuvens (RainViewer), **33 pluviômetros oficiais da Prefeitura** e previsão de chance de chuva nas próximas 3 horas (Open-Meteo).
+* **⌨️ Atalhos de Teclado:** `/` busca global, `R` rotas Waze, `F` atualizar agora, `B` recolher/expandir barra lateral e `Esc` fechar modais.
 
-2. **Rota do Waze + Traçador de Rotas com Trânsito Ao Vivo:**
-   - Defina **Origem** e **Destino** por bairro, rua, GPS atual ou clicando diretamente em qualquer ponto/via no mapa.
-   - Calcula até **3 rotas alternativas** com trânsito em tempo real (TomTom Routing API + fallback automático OSRM), destacando trechos lentos diretamente na linha do trajeto.
-   - Mostra automaticamente as **câmeras COR ao longo da rota**, **acidentes/obras no trajeto** e **instruções passo a passo em PT-BR**.
-   - **Integração completa com Waze:**
-     - **🚗 Abrir Rota Completa no Waze** (`waze.com/pt-BR/live-map/directions` com Origem → Destino).
-     - **📱 Navegar no App Waze** (Deep Link oficial `waze.com/ul`).
-     - **🗺️ Ver no Waze Embutido** (foca a aba Waze Live na Origem, Meio do Trajeto ou Destino).
-     - **📲 QR Code Waze** gerado localmente para escanear com o celular e já sair dirigindo.
+---
 
-3. **Correção de Bug Crítico nos Incidentes TomTom:**
-   - A API TomTom Incident Details v5 rejeitava `language=pt-BR` com `HTTP 400`. Agora usa `pt-PT` (suportado oficialmente) com normalização para Português do Brasil, restaurando todas as obras, acidentes e interdições ao vivo.
+## 🏗️ Arquitetura e Engenharia
 
-4. **Pluviômetros Oficiais do Alerta Rio (Prefeitura do Rio):**
-   - Integração com as **33 estações pluviométricas oficiais** (`websempre.rio.rj.gov.br/json/chuvas`), exibindo acumulados de 15 min, 1h, 4h e 24h no mapa e na barra lateral.
-
-5. **Arquitetura Profissional, Rápida e Modular:**
-   - Backend **FastAPI** com coleta paralela (`ThreadPoolExecutor`), atualizando todo o painel em ~1 segundo sem reenviar as 7.300 câmeras a cada ciclo.
-   - Frontend modular em ES Modules com layout *Control Room* tela cheia, barra lateral recolhível, pausa de auto-refresh e modal de configurações.
+* **HTTP Connection Pooling + Retries ([http_client.py](monitor_rio/http_client.py)):** sessão compartilhada com pool persistente e retry seletivo para falhas transitórias (`502/503/504`).
+* **Cache TTL por serviço + Circuit Breaker:** economiza quota das APIs externas e coloca automaticamente o endpoint instável `api.dados.rio` em pausa após falha, reduzindo atualizações em cache para ~40 ms.
+* **Compressão GZip + Cabeçalhos de Segurança + `lifespan`:** `GZipMiddleware`, cabeçalhos `nosniff`/`SAMEORIGIN`/`Referrer-Policy`, cache-busting no frontend e health check em `/api/health`.
+* **Segurança de Credenciais:** a `TOMTOM_API_KEY` nunca trafega em query strings e a persistência no `.env` é atômica, preservando comentários e variáveis extras.
 
 ---
 
@@ -42,58 +35,42 @@ Monitor/
 ├── requirements.txt                    # Dependências Python
 ├── .env.example                        # Modelo de configuração de ambiente
 ├── monitor_rio/
-│   ├── config.py                       # Leitura de .env e configurações globais
+│   ├── config.py                       # Configurações, logging e escrita atômica de .env
+│   ├── http_client.py                  # Connection pooling, TTLCache e CircuitBreaker
 │   ├── data/
-│   │   └── rio_locations.py            # 175+ bairros/pontos do Rio e tabelas WMO/TomTom
+│   │   └── rio_locations.py            # 175+ bairros, 8 corredores expressos, tabelas WMO/TomTom
 │   ├── services/
-│   │   ├── cameras.py                  # Base unificada de 7.300+ câmeras COR + cache + busca
-│   │   ├── traffic.py                  # Incidentes TomTom, fluxo de via e vigília COR
+│   │   ├── traffic.py                  # Incidentes TomTom, 8 corredores expressos, fluxo e COR
 │   │   ├── routing.py                  # Rotas com trânsito real + links oficiais Waze
-│   │   ├── weather.py                  # Open-Meteo, Radar RainViewer e Alerta Rio
-│   │   ├── news.py                     # Feed RSS G1 Rio
-│   │   └── geocoding.py                # Autocomplete local + Nominatim
+│   │   ├── weather.py                  # Open-Meteo (atual + 3h), Radar animado e Alerta Rio
+│   │   ├── news.py                     # Feed RSS G1 Rio com cache TTL
+│   │   └── geocoding.py                # Autocomplete local + Nominatim com cache TTL
 │   └── web/
-│       ├── routes.py                   # Endpoints REST da API FastAPI
-│       ├── templates/index.html        # Interface principal
+│       ├── routes.py                   # API FastAPI (GZip, segurança, /api/health, /api/corridors)
+│       ├── templates/index.html        # Interface Control Room v9.1
 │       └── static/
-│           ├── css/styles.css          # Tema Control Room Dark
-│           └── js/                     # Módulos ES6 (app, map, routing, cameras, ui, api)
+│           ├── css/styles.css          # Design system dark + glassmorphism
+│           └── js/                     # Módulos ES6 (app, map, routing, ui, api)
 ├── colab/
-│   └── painel_transito_rio_colab.py    # Versão atualizada v8 para Google Colab
+│   └── painel_transito_rio_colab.py    # Versão compatível para Google Colab
 └── tests/
-    └── test_services.py                # Testes automatizados
+    └── test_services.py                # Testes unitários e de integração
 ```
 
 ---
 
 ## 🚀 Como Executar Localmente
 
-### 1. Instalar dependências (primeira vez)
 ```bash
 pip install -r requirements.txt
+python app.py
 ```
-
-### 2. Configurar `.env` (opcional — já configurado)
-Copie `.env.example` para `.env` e ajuste sua `TOMTOM_API_KEY`, porta ou intervalo se desejar. Você também pode alterar tudo pela engrenagem **⚙️** dentro do painel.
-
-### 3. Iniciar o painel
-- **Windows (1 clique):** dê duplo clique em `iniciar_painel.bat`
-- **Terminal:**
-  ```bash
-  python app.py
-  ```
-O painel abrirá automaticamente em **http://127.0.0.1:8000**.
-
----
-
-## 📓 Uso no Google Colab
-
-Se preferir continuar usando no Google Colab, abra `colab/painel_transito_rio_colab.py` e cole o conteúdo em uma célula — ele já inclui as mais de 7.300 câmeras, correção do TomTom, Alerta Rio e a barra de Rota Waze.
+Ou dê duplo clique em `iniciar_painel.bat`. O painel abrirá em **http://127.0.0.1:8000**.
 
 ---
 
 ## 🧪 Executar Testes
 
 ```bash
-pytest -v
+python tests/test_services.py
 ```

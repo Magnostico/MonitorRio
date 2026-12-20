@@ -1,36 +1,50 @@
 /**
- * Controlador de UI: abas, sidebar, busca global, incidentes, chuva, notícias,
- * barra de saúde e modais (Configurações e QR Code Waze).
+ * Controlador de UI v9.2: busca global estilo Google Maps (AddressAutocomplete),
+ * KPIs executivos, corredores expressos, incidentes, chuva, notícias, saúde e atalhos.
  */
 
-import { api, esc, normalizar, showToast } from "./api.js";
+import { api, copyToClipboard, esc, normalizar, renderQrSvg, showToast } from "./api.js?v=9.2.1";
+import { AddressAutocomplete } from "./autocomplete.js?v=9.2.1";
 
 export class UIController {
-  constructor(mapCtrl, cameraExplorer, callbacks = {}) {
+  constructor(mapCtrl, callbacks = {}) {
     this.mapCtrl = mapCtrl;
-    this.cameraExplorer = cameraExplorer;
     this.callbacks = callbacks;
 
     this.bairros = [];
     this.incidents = [];
     this.incidentFilter = "all";
+    this.incidentSearch = "";
     this.currentQrUrl = "";
 
-    // DOM principais
     this.sidebar = document.getElementById("sidebar");
     this.sidebarToggle = document.getElementById("sidebar-toggle");
     this.paneMapa = document.getElementById("pane-mapa");
     this.paneWaze = document.getElementById("pane-waze");
     this.mapLegend = document.getElementById("map-legend");
+    this.kpiStrip = document.getElementById("kpi-strip");
+    this.styleSwitcher = document.getElementById("map-style-bar");
     this.wazeFrame = document.getElementById("waze-full");
     this.tabMapa = document.getElementById("tab-mapa");
     this.tabWaze = document.getElementById("tab-waze");
-    this.btnToggleCams = document.getElementById("btn-toggle-cams");
     this.btnToggleRain = document.getElementById("btn-toggle-rain");
 
     this.searchInput = document.getElementById("global-search");
     this.searchList = document.getElementById("global-search-list");
     this.healthBar = document.getElementById("health-bar");
+
+    // Autocomplete estilo Google Maps na busca global
+    this.globalAC = new AddressAutocomplete({
+      inputEl: this.searchInput,
+      dropdownEl: this.searchList,
+      wrapEl: document.getElementById("global-search-wrap"),
+      clearBtnEl: document.getElementById("btn-clear-global-search"),
+      getLocalBairros: () => this.bairros,
+      onSelect: (item) => {
+        this.openMapTab();
+        this.mapCtrl.flyToLocation(item.nome, item.lat, item.lon, item.zoom || 17, item.detalhe || "");
+      },
+    });
 
     this._bindEvents();
   }
@@ -40,40 +54,31 @@ export class UIController {
   }
 
   _bindEvents() {
-    // Abas Mapa / Waze
     this.tabMapa.addEventListener("click", () => this.openMapTab());
     this.tabWaze.addEventListener("click", () => {
       const { lat, lon, zoom } = this.mapCtrl.getCenterAndZoom();
       this.openWazeAt(lat, lon, zoom);
     });
 
-    // Botão Rota Waze na barra superior
     document.getElementById("btn-open-route")?.addEventListener("click", () => {
       this.openSidebarPane("pane-route");
       document.getElementById("route-origin")?.focus();
     });
 
-    // Toggles de camadas rápidas
-    this.btnToggleCams.addEventListener("click", () => {
-      this.mapCtrl.setCamerasVisible(!this.mapCtrl.camerasVisiveis);
-    });
+    document.getElementById("kpi-fluidity")?.addEventListener("click", () => this.openSidebarPane("pane-corridors"));
+    document.getElementById("kpi-incidents")?.addEventListener("click", () => this.openSidebarPane("pane-incidents"));
+    document.getElementById("kpi-weather")?.addEventListener("click", () => this.openSidebarPane("pane-weather"));
+
     this.btnToggleRain.addEventListener("click", () => {
       this.mapCtrl.setAlertaRioVisible(!this.mapCtrl.alertaRioVisivel);
     });
 
-    // Sidebar collapse
-    this.sidebarToggle.addEventListener("click", () => {
-      const collapsed = this.sidebar.classList.toggle("collapsed");
-      this.sidebarToggle.textContent = collapsed ? "▶" : "◀";
-      this.mapCtrl.invalidateSize();
-    });
+    this.sidebarToggle.addEventListener("click", () => this.toggleSidebar());
 
-    // Sidebar tabs
     document.querySelectorAll(".stab").forEach((btn) => {
       btn.addEventListener("click", () => this.openSidebarPane(btn.dataset.pane));
     });
 
-    // Incident category chips
     document.querySelectorAll("#inc-filter-chips .chip").forEach((chip) => {
       chip.addEventListener("click", () => {
         document.querySelectorAll("#inc-filter-chips .chip").forEach((c) => c.classList.remove("active"));
@@ -83,24 +88,53 @@ export class UIController {
       });
     });
 
-    // Busca Global (Bairros + Câmeras + Nominatim)
-    this.searchInput.addEventListener("input", () => this._updateGlobalSuggestions());
-    this.searchInput.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        this._executeGlobalSearch();
-      } else if (e.key === "Escape") {
-        this.searchList.classList.remove("open");
-      }
-    });
-    document.getElementById("btn-global-search")?.addEventListener("click", () => this._executeGlobalSearch());
-    document.addEventListener("click", (e) => {
-      if (!e.target.closest("#global-search-wrap")) this.searchList.classList.remove("open");
+    document.getElementById("inc-search-input")?.addEventListener("input", (e) => {
+      this.incidentSearch = e.target.value || "";
+      this.renderIncidentsList();
     });
 
-    // Modais
+    document.getElementById("btn-global-search")?.addEventListener("click", async () => {
+      const hit = await this.globalAC.searchAndSelectFirst();
+      if (!hit && this.searchInput.value.trim()) {
+        showToast(`Nenhum endereço encontrado para "${this.searchInput.value.trim()}" no Rio.`, "warning");
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      const tag = (e.target?.tagName || "").toLowerCase();
+      const typing = tag === "input" || tag === "textarea" || tag === "select";
+
+      if (e.key === "Escape") {
+        document.querySelectorAll(".modal-backdrop.open").forEach((m) => m.classList.remove("open"));
+        return;
+      }
+      if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === "/") {
+        e.preventDefault();
+        this.searchInput.focus();
+        this.searchInput.select();
+      } else if (e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        this.openSidebarPane("pane-route");
+        document.getElementById("route-origin")?.focus();
+      } else if (e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        this.callbacks.onForceRefresh?.();
+      } else if (e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        this.toggleSidebar();
+      }
+    });
+
     this._bindSettingsModal();
     this._bindQrModal();
+  }
+
+  toggleSidebar() {
+    const collapsed = this.sidebar.classList.toggle("collapsed");
+    this.sidebarToggle.textContent = collapsed ? "▶" : "◀";
+    this.mapCtrl.invalidateSize();
   }
 
   openSidebarPane(paneId) {
@@ -124,6 +158,8 @@ export class UIController {
     this.tabWaze.classList.add("btn-ghost");
     this.paneMapa.style.display = "block";
     this.mapLegend.style.display = "";
+    this.kpiStrip.style.display = "";
+    if (this.styleSwitcher) this.styleSwitcher.style.display = "";
     this.paneWaze.style.display = "none";
     this.mapCtrl.invalidateSize();
   }
@@ -141,6 +177,8 @@ export class UIController {
     this.tabMapa.classList.add("btn-ghost");
     this.paneMapa.style.display = "none";
     this.mapLegend.style.display = "none";
+    this.kpiStrip.style.display = "none";
+    if (this.styleSwitcher) this.styleSwitcher.style.display = "none";
     this.paneWaze.style.display = "flex";
   }
 
@@ -148,122 +186,97 @@ export class UIController {
     this.wazeFrame.src = url;
   }
 
-  syncCameraToggleButton(visible) {
-    this.btnToggleCams.classList.toggle("btn-cam-on", visible);
-  }
-
   syncRainToggleButton(visible) {
     this.btnToggleRain.classList.toggle("btn-rain-on", visible);
   }
 
-  _updateGlobalSuggestions() {
-    const raw = this.searchInput.value.trim();
-    const q = normalizar(raw);
-    if (!q) {
-      this.searchList.classList.remove("open");
-      return;
+  renderExecutiveKpis(resumo) {
+    if (!resumo) return;
+
+    const flEl = document.getElementById("kpi-fluidity-val");
+    if (flEl) {
+      if (resumo.indice_fluidez != null) {
+        const idx = resumo.indice_fluidez;
+        const cor = idx >= 75 ? "#4ade80" : idx >= 50 ? "#fbbf24" : "#f87171";
+        flEl.innerHTML = `<span style="color:${cor};">${idx}%</span>`;
+      } else {
+        flEl.textContent = "N/D";
+      }
     }
 
-    const bairrosHit = this.bairros.filter((b) => normalizar(b.nome).includes(q)).slice(0, 6);
-    const camsHit = this.cameraExplorer.searchQuick(raw, 4);
-
-    let html = "";
-    if (bairrosHit.length) {
-      html += `<div class="dropdown-section">Bairros e Pontos do Rio</div>`;
-      html += bairrosHit
-        .map(
-          (b) => `
-          <div class="dropdown-item" data-type="loc" data-nome="${esc(b.nome)}" data-lat="${b.lat}" data-lon="${b.lon}">
-            <span>📍 ${esc(b.nome)}</span>
-            <span class="dropdown-sub">Ir ao mapa</span>
-          </div>`
-        )
-        .join("");
+    const incEl = document.getElementById("kpi-incidents-val");
+    if (incEl) {
+      const graves = resumo.incidentes_graves || 0;
+      incEl.innerHTML =
+        graves > 0
+          ? `<span style="color:#f87171;">${graves} graves</span> / ${resumo.total_incidentes}`
+          : `${resumo.total_incidentes} ativos`;
     }
 
-    if (camsHit.length) {
-      html += `<div class="dropdown-section">Câmeras COR (${camsHit.length}+)</div>`;
-      html += camsHit
-        .map(
-          (c) => `
-          <div class="dropdown-item" data-type="cam" data-id="${esc(c.id)}">
-            <span>🎥 ${esc(c.nome)}</span>
-            <span class="dropdown-sub">#${esc(c.id)}</span>
-          </div>`
-        )
-        .join("");
+    const wEl = document.getElementById("kpi-weather-val");
+    const wIco = document.getElementById("kpi-weather-ico");
+    if (wEl && resumo.clima_centro) {
+      if (wIco) wIco.textContent = resumo.clima_centro.emoji || "⛅";
+      const chuvaTxt =
+        resumo.estacoes_com_chuva > 0
+          ? ` • <span style="color:#38bdf8;">${resumo.estacoes_com_chuva} chuva</span>`
+          : " • Seco";
+      wEl.innerHTML = `${Math.round(resumo.clima_centro.temp)}°C${chuvaTxt}`;
     }
-
-    html += `
-      <div class="dropdown-item" data-type="remote">
-        <span>🔎 Buscar rua ou endereço "<b>${esc(raw)}</b>"</span>
-        <span class="dropdown-sub">Enter</span>
-      </div>`;
-
-    this.searchList.innerHTML = html;
-    this.searchList.classList.add("open");
-
-    this.searchList.querySelectorAll(".dropdown-item").forEach((el) => {
-      el.addEventListener("click", () => {
-        this.searchList.classList.remove("open");
-        const type = el.dataset.type;
-        if (type === "loc") {
-          this.searchInput.value = el.dataset.nome;
-          this.openMapTab();
-          this.mapCtrl.flyToLocation(el.dataset.nome, Number(el.dataset.lat), Number(el.dataset.lon), 14);
-        } else if (type === "cam") {
-          this.openMapTab();
-          this.mapCtrl.focusCamera(el.dataset.id);
-        } else {
-          this._executeGlobalSearch();
-        }
-      });
-    });
   }
 
-  async _executeGlobalSearch() {
-    const raw = this.searchInput.value.trim();
-    if (!raw) return;
-    this.searchList.classList.remove("open");
+  renderCorridors(corredores, indiceFluidez) {
+    const listEl = document.getElementById("corridors-list");
+    const badgeEl = document.getElementById("corridors-index-badge");
+    if (badgeEl) {
+      if (indiceFluidez != null) {
+        badgeEl.textContent = `Fluidez ${indiceFluidez}%`;
+        badgeEl.style.color = indiceFluidez >= 75 ? "#86efac" : indiceFluidez >= 50 ? "#fde047" : "#fca5a5";
+      } else {
+        badgeEl.textContent = "Sem chave";
+      }
+    }
+    if (!listEl) return;
 
-    const q = normalizar(raw);
-    const exato =
-      this.bairros.find((b) => normalizar(b.nome) === q) ||
-      this.bairros.find((b) => normalizar(b.nome).includes(q));
-    if (exato) {
-      this.searchInput.value = exato.nome;
-      this.openMapTab();
-      this.mapCtrl.flyToLocation(exato.nome, exato.lat, exato.lon, 14);
+    if (!corredores?.length) {
+      listEl.innerHTML = `<div class="empty-state">Configure uma chave TomTom em ⚙️ Configurações para monitorar a velocidade em tempo real dos 8 corredores expressos do Rio.</div>`;
       return;
     }
 
-    // Se for número puro de câmera, foca direto na câmera!
-    if (/^\d{1,6}$/.test(raw)) {
-      const padded = raw.padStart(6, "0");
-      if (this.mapCtrl.cameraMarkersById.has(padded)) {
-        this.openMapTab();
-        this.mapCtrl.focusCamera(padded);
-        return;
-      }
-    }
+    listEl.innerHTML = corredores
+      .map((c) => {
+        const velHtml = c.disponivel
+          ? `<span class="mono" style="color:#fff; font-weight:700;">${c.vel_atual} km/h</span> <span style="color:var(--text-dim);">/ ${c.vel_livre} km/h</span>`
+          : `<span style="color:var(--text-dim);">Indisponível</span>`;
+        const pct = c.disponivel ? c.fluidez_pct : 0;
+        const atraso = c.atraso_min > 0 ? ` • <b style="color:#fca5a5;">+${c.atraso_min} min</b>` : "";
 
-    try {
-      const res = await api.search(raw, true);
-      if (res.locais?.length) {
-        const hit = res.locais[0];
+        return `
+          <div class="item-card" style="border-left-color:${c.cor};" data-corr-lat="${c.lat}" data-corr-lon="${c.lon}">
+            <div class="item-card-meta">
+              <span style="color:${c.cor};">${esc(c.nivel_txt.toUpperCase())}</span>
+              <span class="mono" style="color:${c.cor};">${c.disponivel ? `${pct}%` : "--"}</span>
+            </div>
+            <div class="item-card-title">${esc(c.nome)}</div>
+            <div class="item-card-sub">
+              ${esc(c.trecho)} (${esc(c.regiao)})<br />
+              ${velHtml}${atraso}
+            </div>
+            <div class="fluid-bar-track">
+              <div class="fluid-bar-fill" style="width:${pct}%; background:${c.cor};"></div>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-corr-lat]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const lat = Number(card.dataset.corrLat);
+        const lon = Number(card.dataset.corrLon);
         this.openMapTab();
-        this.mapCtrl.flyToLocation(hit.nome, hit.lat, hit.lon, 15);
-        showToast(`Local encontrado: ${hit.nome}`, "success");
-      } else if (res.cameras?.length) {
-        this.openMapTab();
-        this.mapCtrl.focusCamera(res.cameras[0].id);
-        showToast(`Câmera encontrada: ${res.cameras[0].nome}`, "success");
-      } else {
-        showToast(`Nenhum local ou câmera encontrado para "${raw}".`, "warning");
-      }
-    } catch (err) {
-      showToast(`Erro na busca: ${err.message}`, "error");
-    }
+        this.mapCtrl.inspectPoint(lat, lon);
+      });
+    });
   }
 
   setIncidents(incidentMarkers) {
@@ -282,9 +295,15 @@ export class UIController {
       const cats = new Set(this.incidentFilter.split(",").map(Number));
       items = items.filter((i) => cats.has(i.cat_id));
     }
+    const q = normalizar(this.incidentSearch);
+    if (q) {
+      items = items.filter(
+        (i) => normalizar(i.trecho).includes(q) || normalizar(i.desc).includes(q) || normalizar(i.tipo).includes(q)
+      );
+    }
 
     if (!items.length) {
-      listEl.innerHTML = `<div class="empty-state">Nenhuma ocorrência ativa para este filtro no momento.</div>`;
+      listEl.innerHTML = `<div class="empty-state">Nenhuma ocorrência ativa para este filtro.</div>`;
       return;
     }
 
@@ -296,7 +315,7 @@ export class UIController {
           <div class="item-card" data-inc-idx="${idx}" style="border-left-color:${item.cor};">
             <div class="item-card-meta" style="color:${item.cor};">
               <span>${item.emoji} ${esc(item.tipo.toUpperCase())}</span>
-              <span>${esc(atraso)}</span>
+              <span class="mono">${esc(atraso)}</span>
             </div>
             <div class="item-card-title">${esc(item.trecho)}</div>
             <div class="item-card-sub">${esc(item.desc)}</div>
@@ -309,7 +328,7 @@ export class UIController {
         const ev = items[Number(card.dataset.incIdx)];
         if (ev) {
           this.openMapTab();
-          this.mapCtrl.map.setView([ev.lat, ev.lon], 15, { animate: true });
+          this.mapCtrl.map.flyTo([ev.lat, ev.lon], 16, { animate: true, duration: 0.6 });
           ev.marker?.openPopup();
         }
       });
@@ -322,15 +341,16 @@ export class UIController {
     const comChuva = (alertaRio || []).filter((e) => e.m15 > 0 || e.h01 > 0).length;
 
     if (rainLabel) {
-      rainLabel.textContent = comChuva > 0 ? `⚠️ ${comChuva} com chuva agora` : `${(alertaRio || []).length} estações • Tempo seco`;
+      rainLabel.textContent =
+        comChuva > 0 ? `⚠️ ${comChuva} com chuva agora` : `${(alertaRio || []).length} estações • Seco`;
     }
 
     if (arList) {
       if (!alertaRio?.length) {
-        arList.innerHTML = `<div class="empty-state">Dados dos pluviômetros Alerta Rio indisponíveis no momento.</div>`;
+        arList.innerHTML = `<div class="empty-state">Pluviômetros Alerta Rio indisponíveis no momento.</div>`;
       } else {
         arList.innerHTML = alertaRio
-          .slice(0, 15)
+          .slice(0, 16)
           .map(
             (e) => `
             <div class="item-card" style="border-left-color:${e.cor};" data-rain-pt="${e.lat},${e.lon}">
@@ -338,8 +358,8 @@ export class UIController {
                 <span>${esc(e.nome)}</span>
                 <span style="color:${e.cor};">${esc(e.nivel_txt)}</span>
               </div>
-              <div class="item-card-sub">
-                15m: <b>${e.m15} mm</b> • 1h: <b>${e.h01} mm</b> • 24h: <b>${e.h24} mm</b>
+              <div class="item-card-sub mono">
+                15m: <b>${e.m15}mm</b> • 1h: <b>${e.h01}mm</b> • 24h: <b>${e.h24}mm</b>
                 ${e.hora ? `• ${esc(e.hora)}` : ""}
               </div>
             </div>`
@@ -351,7 +371,7 @@ export class UIController {
             const [lat, lon] = el.dataset.rainPt.split(",").map(Number);
             this.openMapTab();
             this.mapCtrl.setAlertaRioVisible(true);
-            this.mapCtrl.map.setView([lat, lon], 14, { animate: true });
+            this.mapCtrl.map.flyTo([lat, lon], 14.5, { animate: true, duration: 0.6 });
           });
         });
       }
@@ -365,11 +385,11 @@ export class UIController {
           <div class="item-card" style="border-left-color:${c.chuva > 0 ? "#0284c7" : "#38bdf8"};" data-clima-pt="${c.lat},${c.lon}">
             <div class="item-card-meta">
               <span>${c.emoji} ${esc(c.bairro)}</span>
-              <span><b>${c.temp}°C</b></span>
+              <span class="mono"><b>${c.temp}°C</b></span>
             </div>
             <div class="item-card-sub">
-              ${esc(c.condicao)} • Umidade ${c.umidade}% • Vento ${c.vento} km/h
-              ${c.chuva > 0 ? `• <b>${c.chuva} mm</b>` : ""}
+              ${esc(c.condicao)} • Sensação ${c.sensacao ?? c.temp}°C • Umidade ${c.umidade}%
+              ${c.prob_chuva_3h > 0 ? `<br />🌧️ Chance de chuva (3h): <b>${c.prob_chuva_3h}%</b>` : ""}
             </div>
           </div>`
         )
@@ -379,7 +399,7 @@ export class UIController {
         el.addEventListener("click", () => {
           const [lat, lon] = el.dataset.climaPt.split(",").map(Number);
           this.openMapTab();
-          this.mapCtrl.map.setView([lat, lon], 13, { animate: true });
+          this.mapCtrl.map.flyTo([lat, lon], 13.5, { animate: true, duration: 0.6 });
         });
       });
     }
@@ -424,7 +444,6 @@ export class UIController {
     const sliderVal = document.getElementById("cfg-interval-val");
     const tomtomInput = document.getElementById("cfg-tomtom");
     const tomtomHint = document.getElementById("cfg-tomtom-hint");
-    const showCamsCb = document.getElementById("cfg-show-cams");
     const persistCb = document.getElementById("cfg-persist-env");
 
     slider.addEventListener("input", () => {
@@ -437,11 +456,10 @@ export class UIController {
       const cfg = this.callbacks.getConfig?.() || {};
       slider.value = cfg.refresh_interval_seconds || 45;
       sliderVal.textContent = `${slider.value}s`;
-      showCamsCb.checked = cfg.show_cameras_on_start !== false;
       tomtomInput.value = "";
       tomtomHint.textContent = cfg.has_tomtom_key
         ? `Chave atual configurada: ${cfg.tomtom_key_masked}`
-        : "Nenhuma chave TomTom configurada (rotas usarão fallback OSRM).";
+        : "Nenhuma chave TomTom configurada (busca usará Nominatim e rotas usarão OSRM).";
       modal.classList.add("open");
     });
 
@@ -454,7 +472,6 @@ export class UIController {
     document.getElementById("btn-save-settings")?.addEventListener("click", async () => {
       const payload = {
         refresh_interval_seconds: Number(slider.value),
-        show_cameras_on_start: Boolean(showCamsCb.checked),
         persist_env: Boolean(persistCb.checked),
       };
       if (tomtomInput.value.trim()) {
@@ -480,14 +497,8 @@ export class UIController {
       if (e.target === modal) closeModal();
     });
 
-    document.getElementById("btn-copy-waze-link")?.addEventListener("click", async () => {
-      if (!this.currentQrUrl) return;
-      try {
-        await navigator.clipboard.writeText(this.currentQrUrl);
-        showToast("Link da rota Waze copiado!", "success");
-      } catch {
-        showToast("Não foi possível copiar automaticamente.", "warning");
-      }
+    document.getElementById("btn-copy-waze-link")?.addEventListener("click", () => {
+      if (this.currentQrUrl) copyToClipboard(this.currentQrUrl, "Link da rota Waze copiado!");
     });
   }
 
@@ -500,16 +511,7 @@ export class UIController {
 
     linkOpen.href = url;
     if (caption) cap.textContent = caption;
-
-    if (typeof window.qrcode === "function") {
-      const qr = window.qrcode(0, "M");
-      qr.addData(url);
-      qr.make();
-      box.innerHTML = qr.createSvgTag({ cellSize: 5, margin: 2, scalable: true });
-    } else {
-      box.innerHTML = `<div style="color:#0f172a; font-size:12px; padding:12px;">QR offline — use os botões abaixo para copiar ou abrir o link do Waze.</div>`;
-    }
-
+    renderQrSvg(box, url, 5);
     modal.classList.add("open");
   }
 }
